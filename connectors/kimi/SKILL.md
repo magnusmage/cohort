@@ -177,7 +177,7 @@ When the user asks (`ask` mode) or at session end (`auto-draft` mode):
    `security/redaction-rules.toml`). On any hit: stop, show the user exactly
    what matched, and refuse to commit until it is removed. Also fail closed
    on `.vaultignore` matches: before staging, check every proposed file
-   against `.vaultignore` patterns, and drop any match from the proposal,
+   against `.vaultignore` patterns (gitignore-style path globs, not regular expressions — `*.pem` is a glob, so a regex interpretation of it fails outright), and drop any match from the proposal,
    telling the user why.
 5. Read `review_gated` from `VAULT.md`. If `true`: never commit writebacks
    to the vault's main branch; push a branch and open a PR (`gh pr create`)
