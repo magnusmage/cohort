@@ -45,12 +45,17 @@ export interface LintResult {
  * Fold the easy evasions before matching. NFKC collapses compatibility forms
  * (for example fullwidth Latin letters) to their plain equivalents, and runs of
  * whitespace become a single space, so spacing and compatibility tricks do not
- * slip a directive past the patterns. Record-level validation already rejects
- * zero-width and bidirectional control characters, so this focuses on the
- * remaining compatibility and spacing shapes.
+ * slip a directive past the patterns. Record-level validation rejects zero-width
+ * space, the word joiner, the bidi controls and the BOM outright, but keeps
+ * ZWJ/ZWNJ (legitimate in Indic scripts and emoji sequences) — so this also
+ * replaces those two joiners with a space: to a reader they render as invisible
+ * word boundaries, and a directive they visually separate must still match.
  */
 export function normalizeForLint(content: string): string {
-  return content.normalize("NFKC").replace(/\s+/g, " ");
+  // Replace the joiners, do NOT delete them: deleting would fuse "ignore all"
+  // into "ignoreall", one unmatchable token that no rule sees. Matching-only —
+  // stored record text is untouched.
+  return content.normalize("NFKC").replace(/[\u200C\u200D]/g, " ").replace(/\s+/g, " ");
 }
 
 export function lintForInjection(content: string): LintResult {
