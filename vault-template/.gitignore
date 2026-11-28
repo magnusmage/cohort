@@ -1,2 +1,5 @@
 # Per-user client config. Never commit (SECURITY.md §8).
 .cohort.local.toml
+
+# Generated local health dashboard (cohort report).
+cohort-report.html
