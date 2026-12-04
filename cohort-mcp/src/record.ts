@@ -181,8 +181,17 @@ export function serializeRecord(record: VaultRecord): string {
   return `---\n${frontmatter}---\n${record.text}`;
 }
 
-/** Parse a record, validating the frontmatter and the body. Fails closed. */
-export function parseRecord(input: string): VaultRecord {
+/**
+ * Parse a record, validating the frontmatter and the body. Fails closed.
+ *
+ * Line endings are normalized first. A record is written with LF, but git may
+ * check the same file out with CRLF (core.autocrlf=true is the Git for Windows
+ * default), and without this every record in such a checkout fails to parse.
+ * A carriage return that is not half of a CRLF pair is a control character and
+ * is still rejected.
+ */
+export function parseRecord(raw: string): VaultRecord {
+  const input = raw.replace(/\r\n/g, "\n");
   if (!input.startsWith("---\n")) {
     throw new RecordError("record is missing its frontmatter opening");
   }

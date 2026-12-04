@@ -1,0 +1,5 @@
+# Keep text files LF in the working tree on every platform. Records are written
+# with LF, and a CRLF checkout (core.autocrlf=true, the Git for Windows default)
+# would otherwise make them unreadable. Git still auto-detects binary files,
+# so attachments are left alone.
+* text=auto eol=lf
