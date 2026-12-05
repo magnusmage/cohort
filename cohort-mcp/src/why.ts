@@ -1,7 +1,7 @@
 import { git, readVaultFile } from "./git.js";
 import { loadPolicy } from "./policy.js";
 import { parseRecord } from "./record.js";
-import { findRecordPath } from "./verify.js";
+import { ambiguousIdReason, findRecordPaths } from "./verify.js";
 
 /**
  * cohort_why: provenance forensics for one record, read from git.
@@ -71,8 +71,12 @@ async function fileHistory(root: string, path: string): Promise<Commit[]> {
 
 /** Explain one record's provenance from git history and its frontmatter. */
 export async function explainRecord(root: string, id: string): Promise<WhyResult> {
-  const path = await findRecordPath(root, id);
-  if (!path) return { found: false, id, note: "no record with that id is tracked in the vault" };
+  const paths = await findRecordPaths(root, id);
+  const path = paths[0];
+  if (path === undefined) return { found: false, id, note: "no record with that id is tracked in the vault" };
+  // With two files claiming the id, either could be the record. Reporting the
+  // first would answer a question about one file with another file's history.
+  if (paths.length > 1) return { found: false, id, note: ambiguousIdReason(id, paths) };
 
   const record = parseRecord(await readVaultFile(root, path));
   const commits = await fileHistory(root, path);
