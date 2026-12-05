@@ -41,6 +41,24 @@ test("explainRecord returns claimed provenance and git history", async () => {
   assert.match(why.preview ?? "", /Postgres is the primary store/);
 });
 
+test("explainRecord declines an id that two tracked files carry, and names both", async () => {
+  const root = await setupVault();
+  const rec = createRecord({ kind: "fact", text: "Postgres is the primary store.", source });
+  const lookAlike = createRecord({ kind: "decision", text: "A look-alike that only claims the id.", source });
+  lookAlike.meta.id = rec.meta.id;
+  const path = `facts/${rec.meta.id}.md`;
+  await mkdir(join(root, "facts"), { recursive: true });
+  await mkdir(join(root, "decisions"), { recursive: true });
+  await writeFile(join(root, path), serializeRecord(rec));
+  await writeFile(join(root, "decisions/look-alike.md"), serializeRecord(lookAlike));
+  await git(["-C", root, "add", "-A"]);
+  await git(["-C", root, "commit", "-m", "two files, one id"]);
+
+  const why = await explainRecord(root, rec.meta.id);
+  assert.equal(why.found, false, "neither file is reported as the record");
+  assert.match(why.note ?? "", new RegExp(`2 tracked files carry the id ${rec.meta.id}: decisions/look-alike.md, ${path}`));
+});
+
 test("explainRecord tracks the first and last change across commits", async () => {
   const root = await setupVault();
   const rec = createRecord({ kind: "fact", text: "Deploys need two approvals.", source });

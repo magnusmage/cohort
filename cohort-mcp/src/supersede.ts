@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { readVaultFile, stageAndCommit } from "./git.js";
 import { parseRecord, serializeRecord } from "./record.js";
-import { findRecordPath } from "./verify.js";
+import { type RecordLocation, ambiguousIdReason, locateRecord } from "./verify.js";
 
 /**
  * cohort supersede: a human marks one record as replaced by another.
@@ -22,6 +22,12 @@ export interface SupersedeResult {
   reason?: string;
 }
 
+/** Why a record file cannot be named for an id that is not carried by exactly one file. */
+function whyNotOne(id: string, located: RecordLocation): { status: "not-found" | "error"; reason: string } {
+  if (located.kind === "ambiguous") return { status: "error", reason: ambiguousIdReason(id, located.paths) };
+  return { status: "not-found", reason: `no record ${id}` };
+}
+
 /** Mark oldId superseded and point newId at it, then commit. Both records must exist. */
 export async function supersedeRecord(
   root: string,
@@ -32,10 +38,14 @@ export async function supersedeRecord(
   if (oldId === newId) {
     return { oldId, newId, status: "error", reason: "a record cannot supersede itself" };
   }
-  const oldPath = await findRecordPath(root, oldId);
-  const newPath = await findRecordPath(root, newId);
-  if (!oldPath || !newPath) {
-    return { oldId, newId, status: "not-found", reason: !oldPath ? `no record ${oldId}` : `no record ${newId}` };
+  const oldAt = await locateRecord(root, oldId);
+  const newAt = await locateRecord(root, newId);
+  const only = (located: RecordLocation): string | null => (located.kind === "one" ? located.path : null);
+  const oldPath = only(oldAt);
+  const newPath = only(newAt);
+  if (oldPath === null || newPath === null) {
+    // Neither of a look-alike pair is acted on; see locateRecord.
+    return { oldId, newId, ...whyNotOne(oldPath === null ? oldId : newId, oldPath === null ? oldAt : newAt) };
   }
   try {
     const oldRecord = parseRecord(await readVaultFile(root, oldPath));

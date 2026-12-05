@@ -22,18 +22,48 @@ export interface VerifyResult {
   reason?: string;
 }
 
-/** Find the tracked record file whose id matches, or null. */
-export async function findRecordPath(root: string, id: string): Promise<string | null> {
+/** Every tracked record file that carries the id, in the order git lists them. */
+export async function findRecordPaths(root: string, id: string): Promise<string[]> {
   const tracked = await listTracked(root, ".");
+  const paths: string[] = [];
   for (const f of tracked) {
     if (!f.endsWith(".md") || !RECORD_DIRS.some((d) => f.startsWith(`${d}/`))) continue;
     try {
-      if (parseRecord(await readVaultFile(root, f)).meta.id === id) return f;
+      if (parseRecord(await readVaultFile(root, f)).meta.id === id) paths.push(f);
     } catch {
       // skip unparseable files
     }
   }
-  return null;
+  return paths;
+}
+
+/** The reason given when more than one tracked file carries an id. */
+export function ambiguousIdReason(id: string, paths: string[]): string {
+  return `${paths.length} tracked files carry the id ${id}: ${paths.join(", ")}. Remove the one that is not the record, then try again`;
+}
+
+export type RecordLocation =
+  | { kind: "one"; path: string }
+  | { kind: "none" }
+  | { kind: "ambiguous"; paths: string[] };
+
+/**
+ * The one record file an id stands for. Two tracked files with one id are a
+ * look-alike pair, and neither is named: taking whichever git lists first
+ * would act on a file that only claims to be the record.
+ */
+export async function locateRecord(root: string, id: string): Promise<RecordLocation> {
+  const paths = await findRecordPaths(root, id);
+  const [path] = paths;
+  if (path === undefined) return { kind: "none" };
+  if (paths.length > 1) return { kind: "ambiguous", paths };
+  return { kind: "one", path };
+}
+
+/** The one tracked record file that carries the id, or null unless there is exactly one. */
+export async function findRecordPath(root: string, id: string): Promise<string | null> {
+  const located = await locateRecord(root, id);
+  return located.kind === "one" ? located.path : null;
 }
 
 /** Promote the given records to verified, stamping the human's handle, then commit. */
@@ -46,11 +76,16 @@ export async function verifyRecords(
   const results: VerifyResult[] = [];
   const changed: string[] = [];
   for (const id of ids) {
-    const path = await findRecordPath(root, id);
-    if (!path) {
+    const located = await locateRecord(root, id);
+    if (located.kind === "none") {
       results.push({ id, status: "not-found" });
       continue;
     }
+    if (located.kind === "ambiguous") {
+      results.push({ id, status: "error", reason: ambiguousIdReason(id, located.paths) });
+      continue;
+    }
+    const path = located.path;
     try {
       const record = parseRecord(await readVaultFile(root, path));
       if (record.meta.status === "verified") {
