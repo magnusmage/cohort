@@ -53,6 +53,16 @@ test("rejects empty text, control characters, and unsafe scalars", () => {
   );
 });
 
+test("a date has to be a day that exists", () => {
+  const base = createRecord({ kind: "fact", text: "Deploy only after review.", source });
+  const carrying = (patch: Record<string, unknown>): string => serializeRecord({ ...base, meta: { ...base.meta, ...patch } });
+  assert.doesNotThrow(() => carrying({ added: "2024-02-29", review_by: "2027-12-31" }), "a leap day is a day");
+  for (const bad of ["2026-02-30", "2026-04-31", "2026-13-45", "2026-00-10", "2026-01-00", "9999-99-99"]) {
+    assert.throws(() => carrying({ added: bad }), /invalid record frontmatter: added/, bad);
+    assert.throws(() => carrying({ review_by: bad }), /invalid record frontmatter: review_by/, bad);
+  }
+});
+
 test("parseRecord fails closed on malformed input", () => {
   assert.throws(() => parseRecord("no frontmatter here"), /frontmatter opening/);
   assert.throws(() => parseRecord("---\nid: nope\n---\nbody"), /invalid record frontmatter/);
