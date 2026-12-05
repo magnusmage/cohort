@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -171,6 +171,20 @@ test("a direct_commit policy advances main", async () => {
     assert.equal(d.mode, "direct_commit");
     assert.notEqual(await revParse(root, "main"), mainBefore);
   }
+});
+
+test("a landing that fails before its commit leaves no record behind, and the record can be proposed again", async () => {
+  const root = await setupRepo();
+  const p = factProposal("A record whose first landing fails.");
+  // A stale index.lock makes git refuse to stage, as it does while another process holds the index.
+  const lock = join(root, ".git", "index.lock");
+  await writeFile(lock, "");
+  await assert.rejects(() => runGate(root, loadPolicyFromText(POLICY_DC), AGENT, p, { scanner: clean }), /index\.lock/);
+  assert.equal(await exists(join(root, p.targetPath)), false, "a record that did not land must not stay on disk");
+
+  await rm(lock);
+  const d = await runGate(root, loadPolicyFromText(POLICY_DC), AGENT, p, { scanner: clean });
+  assert.equal(d.decision, "landed", "proposing it again must land it, not report a duplicate");
 });
 
 test("an ask-class proposal is held for approval", async () => {

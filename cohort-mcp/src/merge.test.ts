@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { git, readVaultFile, revParse } from "./git.js";
+import { git, isTracked, readVaultFile, revParse } from "./git.js";
 import { runGate } from "./gate.js";
 import { classifyAgainstExisting } from "./merge.js";
 import { loadPolicyFromText } from "./policy.js";
@@ -89,6 +89,133 @@ test("classifyAgainstExisting: conflict on an unparseable file", async () => {
   await writeFile(abs, "not a record");
   const c = await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming);
   assert.equal(c.kind, "conflict");
+});
+
+test("classifyAgainstExisting: absent when an identical record is on disk but git does not track it", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Left behind by a failed landing.", source });
+  const abs = join(root, `facts/${incoming.meta.id}.md`);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(incoming)); // written, never staged or committed
+  assert.deepEqual(await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming), { kind: "absent" });
+});
+
+test("classifyAgainstExisting: still a conflict when an untracked file at the path is a different record", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Text A.", source });
+  const other = createRecord({ kind: "fact", text: "Text B entirely different.", source });
+  const abs = join(root, `facts/${incoming.meta.id}.md`);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(other)); // never staged or committed
+  const c = await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming);
+  assert.equal(c.kind, "conflict");
+});
+
+test("classifyAgainstExisting: conflict when an untracked file at the path has the record's id but is not the record", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Deploy only after review.", source });
+  const draft = verified("Deploy only after review."); // a person's copy, verified by hand, never committed
+  assert.equal(draft.meta.id, incoming.meta.id, "same text, so same id");
+  const abs = join(root, `facts/${incoming.meta.id}.md`);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(draft));
+  const c = await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming);
+  assert.equal(c.kind, "conflict");
+});
+
+test("the gate neither replaces nor deletes a person's untracked draft", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Deploy only after review.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  const draft = verified("Deploy only after review.");
+  const abs = join(root, rel);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(draft)); // a person's copy, never committed
+  const d = await runGate(
+    root,
+    loadPolicyFromText(POLICY_AUTO_CLASS.replace("on_write: pull_request", "on_write: direct_commit")),
+    AGENT,
+    { record: incoming, targetPath: rel, declaredClass: "coding-convention" },
+    { scanner: clean },
+  );
+  assert.equal(d.decision, "conflict");
+  assert.equal(await readVaultFile(root, rel), serializeRecord(draft), "the draft is untouched, stamp included");
+  assert.equal(await isTracked(root, rel), false, "and nobody committed it");
+  assert.equal(await revParse(root, "main"), await revParse(root, "origin/main"), "nothing was pushed");
+});
+
+test("the gate lands a record over an untracked copy that a failed landing left behind", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Proposed again after a failed landing.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  const abs = join(root, rel);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(incoming)); // never committed
+  const d = await runGate(
+    root,
+    loadPolicyFromText(POLICY_AUTO_CLASS.replace("on_write: pull_request", "on_write: direct_commit")),
+    AGENT,
+    { record: incoming, targetPath: rel, declaredClass: "coding-convention" },
+    { scanner: clean },
+  );
+  assert.equal(d.decision, "landed", "a file that never committed must not block the record as a duplicate");
+  assert.equal(await isTracked(root, rel), true);
+  assert.equal(await revParse(root, "main"), await revParse(root, "origin/main"), "the record is pushed");
+});
+
+test("classifyAgainstExisting: absent when an identical record is staged and no commit holds it", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Staged by a landing that never committed.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  await mkdir(join(root, rel, ".."), { recursive: true });
+  await writeFile(join(root, rel), serializeRecord(incoming));
+  await git(["-C", root, "add", "--", rel]); // staged, as a landing does just before its commit
+  assert.deepEqual(await classifyAgainstExisting(root, rel, incoming), { kind: "absent" });
+});
+
+test("classifyAgainstExisting: a staged copy that is not the incoming record is still a conflict", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Deploy only after review.", source });
+  const draft = verified("Deploy only after review."); // a person's copy, verified by hand and staged, never committed
+  const rel = `facts/${incoming.meta.id}.md`;
+  await mkdir(join(root, rel, ".."), { recursive: true });
+  await writeFile(join(root, rel), serializeRecord(draft));
+  await git(["-C", root, "add", "--", rel]);
+  const c = await classifyAgainstExisting(root, rel, incoming);
+  assert.equal(c.kind, "conflict");
+});
+
+test("the gate lands a record over a staged copy a failed landing left behind, and leaves nothing staged", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Proposed again after a landing stopped between add and commit.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  const abs = join(root, rel);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(incoming));
+  await git(["-C", root, "add", "--", rel]); // staged, never committed
+  const d = await runGate(
+    root,
+    loadPolicyFromText(POLICY_AUTO_CLASS.replace("on_write: pull_request", "on_write: direct_commit")),
+    AGENT,
+    { record: incoming, targetPath: rel, declaredClass: "coding-convention" },
+    { scanner: clean },
+  );
+  assert.equal(d.decision, "landed", "a staged file that no commit holds must not pass for the record");
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
+  assert.equal(await revParse(root, "main"), await revParse(root, "origin/main"), "the record is pushed");
+});
+
+test("the same record proposed twice at once is landed once, and both answers say it landed", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Two agents propose this at the same moment.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  const policy = loadPolicyFromText(POLICY_AUTO_CLASS.replace("on_write: pull_request", "on_write: direct_commit"));
+  const proposal = { record: incoming, targetPath: rel, declaredClass: "coding-convention" };
+  const answers = await Promise.all([1, 2].map(() => runGate(root, policy, AGENT, proposal, { scanner: clean })));
+  assert.deepEqual(answers.map((a) => a.decision).sort(), ["landed", "landed"]);
+  assert.equal(await revParse(root, "main"), await revParse(root, "origin/main"), "it is on the remote");
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
+  assert.equal((await git(["-C", root, "log", "--format=%s", "--", rel])).split("\n").length, 1, "in one commit, not two");
 });
 
 test("the gate dedups a re-proposal and never clobbers a verified record", async () => {

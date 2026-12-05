@@ -5,7 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import picomatch from "picomatch";
 
 import { type Contradiction, detectContradiction } from "./contradiction.js";
-import { type PrOpener, landWrite } from "./git.js";
+import { discardUnlanded, type PrOpener, landWrite, type WriteResult } from "./git.js";
 import { lintForInjection } from "./lint.js";
 import { classifyAgainstExisting } from "./merge.js";
 import { HARD_NEVER_CLASSES, type LoadedPolicy, resolveEffective } from "./policy.js";
@@ -26,7 +26,8 @@ import type { SecretScanner } from "./scan.js";
  *   5. classify      the declared class is a hint, never an authorization
  *   6. decide        resolve the effective policy for the server-set identity
  *   7. land          auto commits or opens a PR; ask returns a pending handle;
- *                    never rejects
+ *                    never rejects. A landing that fails takes its record back
+ *                    off disk, unless a commit already holds it
  *
  * A hard rejection (steps 1 to 3) returns no handle, so no approval can land
  * it. The model cannot approve its own pending handle; approval is out of band.
@@ -183,18 +184,28 @@ export async function runGate(
   const abs = resolve(await realpath(root), rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, serialized, "utf8");
-  const result = await landWrite(
-    root,
-    {
-      onWrite: effective.on_write,
-      message: `memory: add ${proposal.record.meta.kind} ${proposal.record.meta.id}`,
-      paths: [rel],
-      label: proposal.record.meta.kind,
-      title: `Add ${proposal.record.meta.kind} ${proposal.record.meta.id}`,
-      body: "Proposed by Cohort. Review before landing.",
-    },
-    deps.prOpener ? { prOpener: deps.prOpener } : {},
-  );
+  let result: WriteResult;
+  try {
+    result = await landWrite(
+      root,
+      {
+        onWrite: effective.on_write,
+        message: `memory: add ${proposal.record.meta.kind} ${proposal.record.meta.id}`,
+        paths: [rel],
+        label: proposal.record.meta.kind,
+        title: `Add ${proposal.record.meta.kind} ${proposal.record.meta.id}`,
+        body: "Proposed by Cohort. Review before landing.",
+      },
+      deps.prOpener ? { prOpener: deps.prOpener } : {},
+    );
+  } catch (err) {
+    // The record is on disk but did not land. Take it back off unless a commit
+    // already holds it: left there, it would be refused as a duplicate the next
+    // time this record is proposed, although it never reached the vault. Only
+    // the text this landing wrote is taken back.
+    await discardUnlanded(root, rel, serialized);
+    throw err;
+  }
   const landed: GateDecision = {
     decision: "landed",
     mode: result.mode,
