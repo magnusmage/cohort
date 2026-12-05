@@ -35,16 +35,54 @@ interface ExecOutcome {
   stderr: string;
 }
 
+/** How long one gitleaks run may take. One that takes longer is stopped, and counts as no result. */
+export const SCAN_TIMEOUT_MS = 60_000;
+
+/** What execFile reports when the program did not exit 0. */
+export interface RunError extends Error {
+  code?: number | string | null;
+  killed?: boolean;
+  signal?: string;
+}
+
+/** How a run ended. Only a clean exit, and gitleaks' own exit 1 for findings, are results. */
+export type RunEnd =
+  | { kind: "clean" }
+  | { kind: "exit"; code: number }
+  | { kind: "no-result"; reason: string };
+
+/**
+ * Read the end of a run off the error execFile reports.
+ *
+ * The error is null only when the program exited 0. Everything else has to be
+ * sorted out here. Reading a missing exit code as 0 turned a run that was
+ * killed, ran out of memory, or could not start into a clean scan.
+ */
+export function classifyRun(err: RunError | null, timeoutMs = SCAN_TIMEOUT_MS): RunEnd {
+  if (!err) return { kind: "clean" };
+  if (err.killed) return { kind: "no-result", reason: `did not finish within ${timeoutMs / 1000} s and was stopped` };
+  if (err.signal) return { kind: "no-result", reason: `was stopped with ${err.signal}` };
+  if (typeof err.code === "number") return { kind: "exit", code: err.code };
+  if (err.code === "ENOENT") return { kind: "no-result", reason: "not found; install it to scan writes" };
+  return { kind: "no-result", reason: `could not run (${err.message})` };
+}
+
 function execOutcome(file: string, args: string[]): Promise<ExecOutcome> {
   return new Promise((resolveP, rejectP) => {
-    execFile(file, args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err && typeof (err as NodeJS.ErrnoException).code === "string" && (err as NodeJS.ErrnoException).code === "ENOENT") {
-        rejectP(new ScannerUnavailable("gitleaks not found; install it to scan writes"));
-        return;
-      }
-      const code = err && typeof err.code === "number" ? err.code : 0;
-      resolveP({ code, stdout: String(stdout), stderr: String(stderr) });
-    });
+    execFile(
+      file,
+      args,
+      // SIGKILL, so that a run which stops answering is stopped for good.
+      { maxBuffer: 16 * 1024 * 1024, timeout: SCAN_TIMEOUT_MS, killSignal: "SIGKILL" },
+      (err, stdout, stderr) => {
+        const end = classifyRun(err);
+        if (end.kind === "no-result") {
+          rejectP(new ScannerUnavailable(`gitleaks ${end.reason}`));
+          return;
+        }
+        resolveP({ code: end.kind === "exit" ? end.code : 0, stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
   });
 }
 
