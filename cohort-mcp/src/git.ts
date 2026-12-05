@@ -225,58 +225,81 @@ const LANDING_WAIT_MS = 30_000;
 const DEAD_HOLDER_MS = 10_000;
 /** No landing takes this long: each of its git commands is stopped long before. */
 const ABANDONED_MS = 15 * 60_000;
+/** How long a refusal to make the lock file passes for a moment's contention before it is reported. */
+const MOMENT_MS = 2_000;
+
+/** Make the lock file, and only when it is not there. It holds the holder's process id. */
+async function createExclusive(path: string): Promise<void> {
+  const handle = await open(path, "wx");
+  await handle.writeFile(`${process.pid}\n`).catch(() => undefined);
+  await handle.close().catch(() => undefined);
+}
 
 /**
  * One landing at a time in a checkout, across every process that writes to it.
  *
- * A landing is several git commands: pull, add, commit, push. ZCode and Claude
- * run two servers on one checkout, and interleaved those commands collide on
- * git's index and ref locks. A landing that failed after its `add` left the
- * record staged, and the next proposal of that record was refused as a
- * duplicate of a file no commit held. The lock is a file created with `wx`, so
- * only one caller can create it; the others wait. A lock left by a process
- * that died, or held far longer than any landing takes, is taken over, and a
- * rename makes sure only one waiter can take it.
+ * A landing is several git commands: pull, add, commit, push. Two agents, each
+ * with its own server process, write to one checkout, and interleaved those
+ * commands collide on git's index and ref locks. A landing that failed after
+ * its `add` left the record staged, and the next proposal of that record was
+ * refused as a duplicate of a file no commit held. The lock is a file created
+ * with `wx`, so only one caller can create it; the others wait. A lock left by
+ * a process that died, or held far longer than any landing takes, is taken
+ * over, and a rename makes sure only one waiter can take it.
+ *
+ * `create` makes the lock file. It is a parameter so that a test can make the
+ * system refuse.
  *
  * Returns the function that releases it. The caller runs its landing between
  * the two.
  */
-export async function acquireLandingLock(root: string): Promise<() => Promise<void>> {
+export async function acquireLandingLock(
+  root: string,
+  create: (path: string) => Promise<void> = createExclusive,
+): Promise<() => Promise<void>> {
   const commonDir = (await git(["-C", root, "rev-parse", "--git-common-dir"])).trim();
   const path = resolve(root, commonDir, LANDING_LOCK);
   const started = Date.now();
+  let refusedSince: number | undefined;
   for (;;) {
-    const taken = await open(path, "wx").then(
-      async (handle) => {
-        await handle.writeFile(`${process.pid}\n`).catch(() => undefined);
-        await handle.close().catch(() => undefined);
-        return true;
-      },
-      (err: NodeJS.ErrnoException) => {
-        if (err.code === "EEXIST") return false;
-        throw err;
-      },
-    );
-    if (taken) {
-      return async () => {
-        // A release that stays undone would hold the checkout until this
-        // process ends, so it is tried again before it is reported.
-        for (let attempt = 0; ; attempt += 1) {
-          try {
-            await rm(path, { force: true });
-            return;
-          } catch (err) {
-            if (attempt >= 8) throw err;
-            await sleep(25 * (attempt + 1));
-          }
+    try {
+      await create(path);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "EEXIST") {
+        refusedSince = undefined;
+        if (await takeOverAbandoned(path)) continue;
+        if (Date.now() - started >= LANDING_WAIT_MS) {
+          throw new GitError("another write is landing in this vault; wait a moment and propose the record again");
         }
-      };
+        await sleep(20 + Math.floor(Math.random() * 30));
+        continue;
+      }
+      if (code === "EPERM" || code === "EBUSY") {
+        // Windows answers this for a moment while another process deletes the
+        // file. That is neither a lock somebody holds nor a folder that cannot
+        // be written in. A refusal that stays is the latter, and is the error.
+        refusedSince ??= Date.now();
+        if (Date.now() - refusedSince < MOMENT_MS) {
+          await sleep(5 + Math.floor(Math.random() * 10));
+          continue;
+        }
+      }
+      throw err;
     }
-    if (await takeOverAbandoned(path)) continue;
-    if (Date.now() - started >= LANDING_WAIT_MS) {
-      throw new GitError("another write is landing in this vault; wait a moment and propose the record again");
-    }
-    await sleep(20 + Math.floor(Math.random() * 30));
+    return async () => {
+      // A release that stays undone would hold the checkout until this process
+      // ends, so it is tried again before it is reported.
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await rm(path, { force: true });
+          return;
+        } catch (err) {
+          if (attempt >= 8) throw err;
+          await sleep(25 * (attempt + 1));
+        }
+      }
+    };
   }
 }
 

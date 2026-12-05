@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import {
   type PrOpener,
+  acquireLandingLock,
   createBranch,
   discardUnlanded,
   git,
@@ -216,6 +217,26 @@ test("two landings at once in one checkout both land, one after the other", asyn
   assert.notEqual(results[0]?.commit, results[1]?.commit);
   assert.equal(await revParse(root, "origin/main"), await revParse(root, "HEAD"), "both are on the remote");
   assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
+});
+
+test("a lock file the system refuses for a moment is made on a later try, and one it keeps refusing is reported", async () => {
+  const root = await setupRepo();
+  const lock = join(root, ".git", "cohort-landing.lock");
+  const refusal = () => Object.assign(new Error("EPERM: operation not permitted, open"), { code: "EPERM" });
+  let refusals = 3;
+  const real = async (path: string): Promise<void> => (await open(path, "wx")).close();
+  // Windows answers EPERM for a moment while another process deletes the file.
+  const forAMoment = (path: string): Promise<void> => (refusals > 0 ? (refusals -= 1, Promise.reject(refusal())) : real(path));
+  const release = await acquireLandingLock(root, forAMoment);
+  assert.equal(refusals, 0, "every refusal was answered with another try");
+  assert.equal(await exists(lock), true, "and then the lock was made");
+  await release();
+
+  const always = (): Promise<void> => Promise.reject(refusal());
+  const started = Date.now();
+  await assert.rejects(() => acquireLandingLock(root, always), /EPERM: operation not permitted/);
+  assert.ok(Date.now() - started < 10_000, "reported after a moment, not after the whole wait");
+  await assert.rejects(() => access(lock), "nothing is left of the attempts");
 });
 
 test("committing a path that a commit already holds as it stands is not an error", async () => {
