@@ -89,3 +89,33 @@ test("an invalid record is rejected with a reason", async () => {
   assert.equal(results[0]?.decision, "rejected");
   assert.match(results[0]?.reason ?? "", /invalid record/);
 });
+
+test("an item whose landing fails gets its own answer, and the rest still get theirs", async () => {
+  const root = await setupRepo();
+  // The second pull request cannot be opened. On the gate that is an exception,
+  // thrown after the branch was pushed.
+  let opened = 0;
+  const prOpener = async (): Promise<string> => {
+    opened += 1;
+    if (opened === 2) throw new Error("gh: not logged in");
+    return `https://example.test/pr/${opened}`;
+  };
+  const item = (text: string) => ({ kind: "fact" as const, text, class: "coding-convention" });
+  const results = await runProposals(
+    root,
+    POLICY,
+    AGENT,
+    [item("First convention."), item("Second convention."), item("Third convention.")],
+    deps(prOpener),
+  );
+  assert.deepEqual(
+    results.map((r) => [r.index, r.decision]),
+    [
+      [0, "landed"],
+      [1, "error"],
+      [2, "landed"],
+    ],
+  );
+  assert.match(results[1]?.reason ?? "", /gh: not logged in/);
+  assert.equal(results[2]?.prUrl, "https://example.test/pr/3", "the third item was still proposed");
+});

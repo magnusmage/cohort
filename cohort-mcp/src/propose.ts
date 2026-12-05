@@ -29,7 +29,8 @@ export interface ProposeItemResult {
   index: number;
   kind: Kind;
   id: string;
-  decision: "landed" | "pending" | "rejected" | "duplicate" | "conflict";
+  /** `error` means the gate threw while landing the record: the record may be on disk, and is not pushed. */
+  decision: "landed" | "pending" | "rejected" | "duplicate" | "conflict" | "error";
   mode?: "direct_commit" | "pull_request";
   commit?: string;
   branch?: string;
@@ -89,7 +90,23 @@ export async function runProposals(
       ...(deps.prOpener ? { prOpener: deps.prOpener } : {}),
       verifiedFacts: () => loadVerifiedFacts(root),
     };
-    const decision = await runGate(root, loaded, agentId, { record, targetPath, declaredClass: item.class }, gateDeps);
+    // The gate can throw after it decided to write: a push refused, a pull
+    // that stopped on a conflict. The item gets its own answer then, and the
+    // items after it still get theirs. One error for the whole batch would
+    // hide which records landed.
+    let decision: GateDecision;
+    try {
+      decision = await runGate(root, loaded, agentId, { record, targetPath, declaredClass: item.class }, gateDeps);
+    } catch (err) {
+      results.push({
+        index,
+        kind: item.kind,
+        id: record.meta.id,
+        decision: "error",
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      continue;
+    }
     results.push(mapDecision(index, item.kind, record.meta.id, decision));
   }
   return results;
