@@ -159,6 +159,14 @@ test("discardUnlanded removes a record that never committed and keeps one that d
   await writeFile(outside, "keep\n");
   assert.equal(await discardUnlanded(root, "../outside.md"), false);
   assert.equal(await exists(outside), true);
+
+  // Given the text the landing wrote, a file that holds something else by now stays.
+  const draft = "facts/draft.md";
+  await writeFile(join(root, draft), "somebody's draft, not what the landing wrote\n");
+  assert.equal(await discardUnlanded(root, draft, "what the landing wrote\n"), false);
+  assert.equal(await exists(join(root, draft)), true);
+  assert.equal(await discardUnlanded(root, draft, "somebody's draft, not what the landing wrote\n"), true);
+  assert.equal(await exists(join(root, draft)), false);
 });
 
 /** Commit one change to facts/seed.md locally and push a conflicting one from a second clone. */
@@ -193,18 +201,32 @@ test("a direct_commit into a diverged vault fails cleanly instead of leaving it 
   assert.match(await git(["-C", root, "log", "-1", "--format=%s", "main"]), /ours/);
 });
 
-test("a rebase that was already stopped in the vault is left to whoever started it", async () => {
+test("a landing is refused while a rebase is stopped in the vault, and the rebase is left alone", async () => {
   const root = await setupRepo();
-  await diverge(root);
-  // Someone ran the pull and walked away from the conflict.
-  await assert.rejects(() => git(["-C", root, "pull", "--rebase"]));
+  await writeFile(join(root, "facts", "second.md"), "second\n");
+  await git(["-C", root, "add", "--", "facts/second.md"]);
+  await git(["-C", root, "commit", "-qm", "second"]);
+  await git(["-C", root, "push", "-q", "origin", "main"]);
+  // Someone stopped an interactive rebase on the first commit to edit it. The
+  // tree is clean, so nothing but the rebase state stands in the way.
+  await git(["-C", root, "-c", "sequence.editor=sed -i 1s/^pick/edit/", "rebase", "-i", "HEAD~1"]);
   assert.equal(await rebaseInProgress(root), true);
+  const headBefore = await revParse(root, "HEAD");
 
   await writeFile(join(root, "facts", "new.md"), "new\n");
-  await assert.rejects(() =>
-    landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] }),
+  await assert.rejects(
+    () => landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] }),
+    /in the middle of a rebase/,
   );
   assert.equal(await rebaseInProgress(root), true, "a rebase the landing did not start is not aborted");
+  assert.equal(await revParse(root, "HEAD"), headBefore, "and the checkout is not moved off it");
+  await assert.rejects(() => git(["-C", root, "cat-file", "-e", "HEAD:facts/new.md"]), "nothing is committed");
+
+  // The person's rebase still finishes. Then the same write lands.
+  await git(["-C", root, "-c", "core.editor=true", "rebase", "--continue"]);
+  assert.equal(await rebaseInProgress(root), false);
+  const result = await landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] });
+  assert.equal(result.mode, "direct_commit");
 });
 
 test("without a remote the commit still lands locally, and is kept for the next push", async () => {

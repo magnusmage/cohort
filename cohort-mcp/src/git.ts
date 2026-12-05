@@ -124,13 +124,22 @@ export async function rebaseInProgress(root: string): Promise<boolean> {
  * reached the vault. A record that was committed locally is kept: it only
  * lacks a push. Returns true when something was removed. Never throws: a
  * cleanup problem must not hide the error that triggered the cleanup.
+ *
+ * `written` is the text the landing wrote. When it is given, a file is removed
+ * only if it still holds exactly that text: anything else at the path by now
+ * is somebody's, and it stays.
  */
-export async function discardUnlanded(root: string, relPath: string): Promise<boolean> {
+export async function discardUnlanded(root: string, relPath: string, written?: string): Promise<boolean> {
   const abs = resolve(root, relPath);
   const rel = relative(root, abs);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+  const isWhatWasWritten = async (): Promise<boolean> => {
+    if (written === undefined) return true;
+    return (await fsReadFile(abs, "utf8").catch(() => null)) === written;
+  };
   try {
     if (!(await isTracked(root, relPath))) {
+      if (!(await isWhatWasWritten())) return false;
       await rm(abs, { force: true });
       return true;
     }
@@ -140,7 +149,7 @@ export async function discardUnlanded(root: string, relPath: string): Promise<bo
     );
     if (committed) return false;
     await git(["-C", root, "rm", "--cached", "-q", "--", relPath]);
-    await rm(abs, { force: true });
+    if (await isWhatWasWritten()) await rm(abs, { force: true });
     return true;
   } catch {
     return false;
@@ -225,18 +234,23 @@ export async function landWrite(
   const base = await defaultBranch(root);
 
   if (req.onWrite === "direct_commit") {
+    // A rebase stopped in the vault belongs to whoever started it. Nothing can
+    // be committed inside that state, and switching the checkout away from it
+    // would leave their `git rebase --continue` unable to finish.
+    if (await rebaseInProgress(root)) {
+      throw new GitError("the vault is in the middle of a rebase; finish or abort it before writing");
+    }
     if ((await currentBranch(root)) !== base) {
       await git(["-C", root, "checkout", base]);
     }
-    const rebaseBefore = await rebaseInProgress(root);
     try {
       await git(["-C", root, "pull", "--rebase"]);
     } catch {
-      // A pull that stops on a conflict leaves the vault mid-rebase. Only this
-      // pull's own rebase is aborted: one that was already in progress belongs
-      // to whoever started it. Nothing can commit inside that state, so report
-      // the divergence instead of going on to a commit that cannot succeed.
-      if (!rebaseBefore && (await rebaseInProgress(root))) {
+      // A pull that stops on a conflict leaves the vault mid-rebase. No rebase
+      // was in progress a moment ago, so this one is the pull's own, and it is
+      // taken back out. Nothing can commit inside that state, so report the
+      // divergence instead of going on to a commit that cannot succeed.
+      if (await rebaseInProgress(root)) {
         await git(["-C", root, "rebase", "--abort"]);
         throw new GitError(
           "the vault has diverged from its remote with conflicting changes: pull and resolve them by hand before writing again",

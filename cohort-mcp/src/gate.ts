@@ -201,8 +201,9 @@ export async function runGate(
   } catch (err) {
     // The record is on disk but did not land. Take it back off unless a commit
     // already holds it: left there, it would be refused as a duplicate the next
-    // time this record is proposed, although it never reached the vault.
-    await discardUnlanded(root, rel);
+    // time this record is proposed, although it never reached the vault. Only
+    // the text this landing wrote is taken back.
+    await discardUnlanded(root, rel, serialized);
     throw err;
   }
   const landed: GateDecision = {

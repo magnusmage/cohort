@@ -1,5 +1,5 @@
 import { isTracked, readVaultFile } from "./git.js";
-import { type VaultRecord, parseRecord } from "./record.js";
+import { type VaultRecord, parseRecord, serializeRecord } from "./record.js";
 
 /**
  * Deterministic merge and conflict surfacing for concurrent writebacks.
@@ -51,10 +51,16 @@ export async function classifyAgainstExisting(
     return { kind: "conflict", reason: `a different record (${existing.meta.id}) occupies this path` };
   }
   // Same id means the same normalized text. A copy git does not track is not in
-  // the vault (the engine lists records through git), so the path still counts
-  // as free: proposing the record again lands it instead of being refused as a
-  // duplicate of a file that never committed.
-  if (!(await isTracked(root, relPath))) return { kind: "absent" };
+  // the vault (the engine lists records through git), so it does not make the
+  // record a duplicate. It counts as free only when it is exactly the record
+  // about to be written, which is what a failed landing leaves behind. Any other
+  // untracked file here is somebody's draft, often with a verification stamp of
+  // its own: writing over it would replace that with the machine's copy.
+  if (!(await isTracked(root, relPath))) {
+    return raw === serializeRecord(incoming)
+      ? { kind: "absent" }
+      : { kind: "conflict", reason: "an uncommitted copy of this record that differs from the incoming one occupies this path; commit or remove it by hand" };
+  }
   // The existing record wins, so the incoming one is a duplicate and its
   // verification status (if any) is kept.
   return { kind: "duplicate", existingStatus: existing.meta.status };
