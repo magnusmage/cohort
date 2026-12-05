@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile as fsReadFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { copyFile, mkdir, readFile as fsReadFile, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /**
  * Vault git transport.
@@ -162,6 +162,8 @@ export interface WriteResult {
  * pull_request write can never land on the default branch directly. The policy
  * decision of which mode to use lives in the write gate (a later ticket); this
  * module only carries it out.
+ *
+ * A landing that cannot finish throws and leaves the vault usable.
  */
 export async function landWrite(
   root: string,
@@ -184,17 +186,115 @@ export async function landWrite(
     return { mode: "direct_commit", commit, branch: base };
   }
 
+  return landPullRequest(root, req, base, opts.prOpener ?? ghPrOpener);
+}
+
+/**
+ * Land a pull_request write without going through the person's own checkout.
+ *
+ * The commit is built in a throwaway worktree, on a branch that starts where
+ * the clone last saw the default branch on the remote. So the checkout stays
+ * on whatever branch the person left it on, their index is not touched, and
+ * each pull request carries its own record alone. Built in the checkout
+ * itself, a write moved it onto the writeback branch, and the next write
+ * started from there: its pull request then carried the first record too,
+ * including one the reviewer had rejected.
+ *
+ * Either a pull request exists when this returns, or nothing is left behind:
+ * not the worktree, not the local branch, not the branch on the remote, and
+ * not the files in `paths`. The caller wrote those into the checkout for this
+ * landing; once it succeeds they live on the branch. The error names anything
+ * that could not be removed.
+ */
+async function landPullRequest(
+  root: string,
+  req: WriteRequest,
+  base: string,
+  opener: PrOpener,
+): Promise<WriteResult> {
   const branch = uniqueBranchName(req.label ?? "writeback");
-  await createBranch(root, branch);
-  const commit = await stageAndCommit(root, req.message, req.paths);
-  await push(root, branch, true);
-  const opener = opts.prOpener ?? ghPrOpener;
-  const prUrl = await opener({
-    root,
-    base,
-    head: branch,
-    title: req.title ?? req.message.split("\n", 1)[0] ?? req.message,
-    body: req.body ?? "",
-  });
-  return { mode: "pull_request", commit, branch, prUrl };
+  // Start from the remote's tip where the clone knows it. A local branch that
+  // is behind would do as well, but one that is ahead holds commits nobody has
+  // pushed yet, and they would appear in the pull request.
+  const start =
+    (await revParse(root, `refs/remotes/origin/${base}`).catch(() => "")) ||
+    (await revParse(root, `refs/heads/${base}`));
+  const commonDir = resolve(root, await git(["-C", root, "rev-parse", "--git-common-dir"]));
+  const worktree = join(commonDir, "cohort-worktrees", randomBytes(6).toString("hex"));
+
+  const leftovers: string[] = [];
+  let branchCreated = false;
+  let result: WriteResult | undefined;
+  let failure: unknown;
+  // Whether the clone has seen the branch on the remote. Read from the
+  // remote-tracking ref rather than from the push having returned: that ref is
+  // written when the branch is created, before any later step of the push.
+  const onRemote = async (): Promise<boolean> =>
+    revParse(root, `refs/remotes/origin/${branch}`).then(
+      () => true,
+      () => false,
+    );
+  try {
+    await git(["-C", root, "worktree", "add", "-q", "--detach", worktree, start]);
+    for (const rel of req.paths) {
+      const target = resolve(worktree, rel);
+      const inside = relative(worktree, target);
+      if (inside.startsWith("..") || isAbsolute(inside)) throw new GitError(`path escapes the worktree: ${rel}`);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(resolve(root, rel), target);
+    }
+    await createBranch(worktree, branch);
+    branchCreated = true;
+    const commit = await stageAndCommit(worktree, req.message, req.paths);
+    await push(worktree, branch, true);
+    const prUrl = await opener({
+      root,
+      base,
+      head: branch,
+      title: req.title ?? req.message.split("\n", 1)[0] ?? req.message,
+      body: req.body ?? "",
+    });
+    result = { mode: "pull_request", commit, branch, prUrl };
+  } catch (err) {
+    failure = err;
+  }
+
+  if (failure !== undefined && (await onRemote())) {
+    // A branch on the remote with no pull request is a record nobody will
+    // review, and proposing the record again would not find it.
+    await git(["-C", root, "push", "origin", "--delete", branch]).catch(() => {
+      leftovers.push(`branch ${branch} is on the remote without a pull request; remove it with: git push origin --delete ${branch}`);
+    });
+  }
+  const removed = await git(["-C", root, "worktree", "remove", "--force", worktree]).then(
+    () => true,
+    () => false,
+  );
+  if (!removed) {
+    // Not a worktree any more, or git would not remove it. Drop the directory
+    // and the registration with it.
+    await rm(worktree, { recursive: true, force: true }).catch(() => undefined);
+    await git(["-C", root, "worktree", "prune"]).catch(() => undefined);
+  }
+  if (failure !== undefined && branchCreated) {
+    await git(["-C", root, "branch", "-D", branch]).catch(() => {
+      leftovers.push(`local branch ${branch} could not be removed`);
+    });
+  }
+  for (const rel of req.paths) {
+    // Only a file this landing put there. A tracked file is somebody's.
+    if ((await listTracked(root, rel)).length === 0) {
+      await rm(resolve(root, rel), { force: true }).catch(() => undefined);
+    }
+  }
+
+  if (failure !== undefined) {
+    const reason = failure instanceof Error ? failure.message : String(failure);
+    throw new GitError(
+      leftovers.length > 0
+        ? `${reason} (no pull request was opened, and: ${leftovers.join("; ")})`
+        : `${reason} (no pull request was opened; nothing was left behind)`,
+    );
+  }
+  return result as WriteResult;
 }
