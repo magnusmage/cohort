@@ -70,6 +70,16 @@ test("an unknown class and an untrusted identity never resolve to auto", () => {
   assert.equal(untrusted.load, "ask");
 });
 
+test("a class named after a property every object has is an unknown class", () => {
+  const { policy } = loadPolicyFromText(AUTO_DEFAULTS);
+  assert.deepEqual(Object.keys(policy.classes), [], "the file configures no class at all");
+  for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) {
+    const eff = resolveEffective(policy, { className: name, agentId: "claude-code@bob" });
+    assert.equal(eff.propose, "ask", `${name} must not resolve to auto`);
+    assert.equal(eff.load, "ask", `${name} must not resolve to auto`);
+  }
+});
+
 test("load: manual is preserved", () => {
   const { policy } = loadPolicyFromText("defaults:\n  load: manual\n  propose: ask\n  on_write: pull_request\n");
   assert.equal(resolveEffective(policy, { agentId: "claude-code@alice" }).load, "manual");
