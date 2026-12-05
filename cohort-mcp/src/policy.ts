@@ -126,8 +126,11 @@ export function resolveEffective(
 ): EffectivePolicy {
   const { className, agentId } = opts;
   const d = policy.defaults;
-  const cls = className ? policy.classes[className] : undefined;
-  const agent = agentId ? policy.agents[agentId] : undefined;
+  // Only a rule the file itself declares counts. A name such as "constructor"
+  // or "__proto__" is a property every object has, and would otherwise be read
+  // as a configured class and skip the unknown-class guard below.
+  const cls = className && Object.hasOwn(policy.classes, className) ? policy.classes[className] : undefined;
+  const agent = agentId && Object.hasOwn(policy.agents, agentId) ? policy.agents[agentId] : undefined;
 
   let load: LoadMode = agent?.load ?? cls?.load ?? d.load;
   let propose: ProposeMode = agent?.propose ?? cls?.propose ?? d.propose;

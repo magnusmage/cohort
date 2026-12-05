@@ -194,3 +194,18 @@ test("no declared class never auto-lands, even under auto defaults", async () =>
   );
   assert.equal(d.decision, "pending");
 });
+
+test("a class named after an object property never auto-lands either", async () => {
+  const root = await setupRepo();
+  const mainBefore = await revParse(root, "main");
+  const p = factProposal("No rule in the file configures this class.", "constructor");
+  const d = await runGate(
+    root,
+    loadPolicyFromText(POLICY_AUTO.replace("on_write: pull_request", "on_write: direct_commit")),
+    AGENT,
+    p,
+    { scanner: clean },
+  );
+  assert.equal(d.decision, "pending", "an unknown class is held, whatever it is named");
+  assert.equal(await revParse(root, "main"), mainBefore);
+});
