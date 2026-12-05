@@ -31,6 +31,14 @@ test("a body containing --- lines round-trips", () => {
   assert.deepStrictEqual(round.meta, rec.meta);
 });
 
+test("a record checked out with CRLF line endings parses to the same record", () => {
+  const rec = createRecord({ kind: "fact", text: "Line one.\nLine two.", source });
+  const crlf = serializeRecord(rec).replace(/\n/g, "\r\n");
+  assert.deepStrictEqual(parseRecord(crlf), rec);
+  // A carriage return that is not half of a CRLF pair is a control character, and stays rejected.
+  assert.throws(() => parseRecord(serializeRecord(rec).replace("\nLine two.", "\rLine two.")), /control characters/);
+});
+
 test("ids are content addressed and deterministic", () => {
   const a = computeId("fact", "same text");
   const b = computeId("fact", "same text");

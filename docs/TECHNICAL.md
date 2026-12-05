@@ -68,6 +68,7 @@ vault/
 │                            Humans add these manually via git; connectors
 │                            never auto-commit binaries.
 ├── .vaultignore             Never-sync patterns (secrets, env files, etc.)
+├── .gitattributes           Keeps text files LF in every working tree (records are LF)
 ├── security/
 │   └── redaction-rules.toml Redaction rules, versioned with the vault (SECURITY.md §3)
 ├── .cohort.local.toml       Gitignored per-user client prefs (scope, writeback mode)
