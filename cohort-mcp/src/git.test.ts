@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import {
   type PrOpener,
   createBranch,
+  defaultBranch,
   git,
   landWrite,
   listTracked,
@@ -91,6 +92,43 @@ test("direct_commit advances the default branch", async () => {
   assert.equal(result.mode, "direct_commit");
   assert.equal(result.branch, "main");
   assert.notEqual(await revParse(root, "main"), mainBefore, "main should advance");
+});
+
+test("the default branch is the remote's, not a guess of main", async () => {
+  const base = await mkdtemp(join(tmpdir(), "cohort-default-"));
+  const remote = join(base, "remote.git");
+  const root = join(base, "work");
+  await git(["init", "--bare", remote]);
+  await git(["-C", remote, "symbolic-ref", "HEAD", "refs/heads/master"]);
+  await git(["clone", remote, root]);
+  // A clone of an empty repository records nothing about the remote's HEAD.
+  await git(["-C", root, "config", "user.name", "Test"]);
+  await git(["-C", root, "config", "user.email", "test@example.com"]);
+  await git(["-C", root, "config", "commit.gpgsign", "false"]);
+  await mkdir(join(root, "facts"), { recursive: true });
+  await writeFile(join(root, "facts", "seed.md"), "# seed\n");
+  await git(["-C", root, "add", "-A"]);
+  await git(["-C", root, "commit", "-m", "init"]);
+  await git(["-C", root, "push", "-u", "origin", "master"]);
+
+  assert.equal(await defaultBranch(root), "master");
+  await writeFile(join(root, "facts", "new.md"), "# new\n");
+  const result = await landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] });
+  assert.equal(result.branch, "master", "and a landing goes to it");
+  assert.equal(await revParse(root, "master"), await revParse(root, "origin/master"), "pushed");
+});
+
+test("with two candidate branches and a remote that cannot be reached, the default branch is an error and not a guess", async () => {
+  const root = await setupRepo();
+  await git(["-C", root, "branch", "master"]);
+  const remote = join(dirname(root), "remote.git");
+  const moved = `${remote}.moved`;
+  await rename(remote, moved);
+  try {
+    await assert.rejects(() => defaultBranch(root), /both main and master/);
+  } finally {
+    await rename(moved, remote);
+  }
 });
 
 test("hostile filename is handled literally (argv, not a shell)", async () => {
