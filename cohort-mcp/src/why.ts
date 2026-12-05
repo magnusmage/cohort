@@ -55,18 +55,38 @@ function preview(text: string): string {
   return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine;
 }
 
-async function fileHistory(root: string, path: string): Promise<Commit[]> {
-  let out: string;
-  try {
-    out = await git(["-C", root, "log", "--follow", `--format=%H${US}%an${US}%aI${US}%s`, "--", path]);
-  } catch {
-    return [];
-  }
+const FIELDS = `--format=%H${US}%an${US}%aI${US}%s`;
+
+function parseCommits(out: string): Commit[] {
   if (!out) return [];
   return out.split("\n").map((line) => {
     const [commit = "", author = "", date = "", subject = ""] = line.split(US);
     return { commit, author, date, subject };
   });
+}
+
+/** The commits that touched the path, newest first. */
+async function fileHistory(root: string, path: string): Promise<Commit[]> {
+  // No --follow. It pairs a removed file with an added one by content
+  // similarity, so a commit that replaced one record with another would be
+  // read as this record's own past.
+  try {
+    return parseCommits(await git(["-C", root, "log", FIELDS, "--", path]));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The oldest commit in which this record, by its id, is at this path. The
+ * path's history alone cannot say: a path can hold one record and later another.
+ */
+async function introducedAt(root: string, path: string, id: string): Promise<Commit | null> {
+  // -S lists the commits in which the number of times this line occurs in the
+  // file changed: the one that brought the record to the path, and any that
+  // took it away again.
+  const out = await git(["-C", root, "log", FIELDS, `-Sid: ${id}`, "--", path]).catch(() => "");
+  return parseCommits(out).at(-1) ?? null;
 }
 
 /** Explain one record's provenance from git history and its frontmatter. */
@@ -76,8 +96,14 @@ export async function explainRecord(root: string, id: string): Promise<WhyResult
 
   const record = parseRecord(await readVaultFile(root, path));
   const commits = await fileHistory(root, path);
-  const firstSeen = commits.length > 0 ? (commits[commits.length - 1] ?? null) : null;
-  const lastChanged = commits.length > 0 ? (commits[0] ?? null) : null;
+  const introduced = await introducedAt(root, path, id);
+  const at = introduced ? commits.findIndex((c) => c.commit === introduced.commit) : -1;
+  // Commits from before the record arrived at the path belong to another
+  // record. A record renamed by hand loses its earlier commits that way, which
+  // is the safe direction: nothing is attributed to it that it did not do.
+  const own = at >= 0 ? commits.slice(0, at + 1) : commits;
+  const firstSeen = at >= 0 && introduced ? introduced : (own.at(-1) ?? null);
+  const lastChanged = own[0] ?? null;
 
   return {
     found: true,
@@ -93,9 +119,9 @@ export async function explainRecord(root: string, id: string): Promise<WhyResult
       verified_by: record.meta.verified_by,
       supersedes: record.meta.supersedes,
     },
-    history: { firstSeen, lastChanged, commitCount: commits.length },
+    history: { firstSeen, lastChanged, commitCount: own.length },
     preview: preview(record.text),
-    note: commits.length === 0 ? "the record is not yet committed, so git history is empty" : undefined,
+    note: own.length === 0 ? "the record is not yet committed, so git history is empty" : undefined,
   };
 }
 
