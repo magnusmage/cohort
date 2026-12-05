@@ -75,7 +75,7 @@ test("propose under ask blocks: pending, nothing lands", async () => {
   assert.equal(await revParse(root, "main"), before);
 });
 
-test("an auto record lands a PR carrying provenance, and load then returns it", async () => {
+test("an auto record lands a PR carrying provenance, and stays out of the vault until the PR merges", async () => {
   const root = await installVault();
   const loaded = await loadPolicy(root);
   const before = await revParse(root, "main");
@@ -91,8 +91,10 @@ test("an auto record lands a PR carrying provenance, and load then returns it", 
   assert.equal(await revParse(root, "main"), before, "a PR never advances main");
   const committed = await git(["-C", root, "show", `${r?.branch}:facts/${r?.id}.md`]);
   assert.match(committed, /agent: claude-code@alice/);
+  // The record is in its pull request, not in the vault yet. The checkout is
+  // still on main, here as on any other clone.
   const reload = await loadContext(root, loaded, AGENT);
-  assert.match(reload.text, /Always use argv arrays/);
+  assert.doesNotMatch(reload.text, /Always use argv arrays/);
 });
 
 test("adversarial: a secret in a benign record is hard-rejected", async () => {
