@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
+import { mkdir, readdir, symlink } from "node:fs/promises";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { git, revParse } from "./git.js";
@@ -193,4 +194,37 @@ test("no declared class never auto-lands, even under auto defaults", async () =>
     { scanner: clean },
   );
   assert.equal(d.decision, "pending");
+});
+
+test("a write is refused where a link stands in the way, and nothing goes through it", async () => {
+  const root = await setupRepo();
+  // `facts` is a link to a directory inside the vault. The real path stays
+  // inside, which is all the old check asked, and the record went in there.
+  const elsewhere = join(root, "private");
+  await mkdir(elsewhere);
+  await symlink(elsewhere, join(root, "facts"), process.platform === "win32" ? "junction" : "dir");
+  const d = await runGate(root, loadPolicyFromText(POLICY_DC), AGENT, factProposal("Written through a link."), {
+    scanner: clean,
+  });
+  assert.equal(d.decision, "rejected");
+  assert.match(reasonOf(d), /link/);
+  assert.deepEqual(await readdir(elsewhere), [], "nothing was written through the link");
+});
+
+test("a write is refused where a link stands in for the file itself", async (t) => {
+  const root = await setupRepo();
+  await mkdir(join(root, "facts"));
+  const p = factProposal("Written through a dangling link.");
+  const target = join(dirname(root), "created-through-the-link.md");
+  try {
+    await symlink(target, join(root, p.targetPath), "file");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    t.skip("a symbolic link to a file needs a privilege this machine does not grant");
+    return;
+  }
+  const d = await runGate(root, loadPolicyFromText(POLICY_DC), AGENT, p, { scanner: clean });
+  assert.equal(d.decision, "rejected");
+  assert.match(reasonOf(d), /link/);
+  assert.equal(await exists(target), false, "the file was not created wherever the link points");
 });

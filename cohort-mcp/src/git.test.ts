@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -43,6 +43,35 @@ test("vaultRoot resolves and readVaultFile refuses escape", async () => {
   assert.equal(await vaultRoot(root), root);
   assert.match(await readVaultFile(root, "facts/seed.md"), /# seed/);
   await assert.rejects(() => readVaultFile(root, "../outside.md"), /escapes the vault/);
+});
+
+/** A link to a directory. A junction needs no privilege on Windows; elsewhere a symbolic link. */
+const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
+
+test("readVaultFile refuses a path reached through a link, wherever it points", async () => {
+  const root = await setupRepo();
+  const base = dirname(root);
+  await writeFile(join(base, "outside.md"), "outside the vault\n");
+  await symlink(base, join(root, "linked"), DIR_LINK);
+  await assert.rejects(() => readVaultFile(root, "linked/outside.md"), /through a link/, "a link out of the vault");
+  await assert.rejects(
+    () => readVaultFile(root, `linked/${basename(root)}/facts/seed.md`),
+    /through a link/,
+    "a link back into it",
+  );
+  assert.match(await readVaultFile(root, "facts/seed.md"), /# seed/, "the file at its own path still reads");
+});
+
+test("readVaultFile refuses a record file that is itself a link", async (t) => {
+  const root = await setupRepo();
+  try {
+    await symlink(join(root, "facts", "seed.md"), join(root, "facts", "linked.md"), "file");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    t.skip("a symbolic link to a file needs a privilege this machine does not grant");
+    return;
+  }
+  await assert.rejects(() => readVaultFile(root, "facts/linked.md"), /through a link/);
 });
 
 test("listTracked returns tracked files", async () => {

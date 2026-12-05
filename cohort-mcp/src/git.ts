@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile as fsReadFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { lstat, readFile as fsReadFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 /**
  * Vault git transport.
@@ -72,14 +72,61 @@ export async function vaultRoot(cwd: string): Promise<string> {
   return resolve(await git(["-C", cwd, "rev-parse", "--show-toplevel"]));
 }
 
-/** Read a file inside the vault. Rejects a path that escapes the root. */
+/**
+ * Read a file inside the vault. Refuses a path that escapes the root, and one
+ * reached through a link: readFile follows a link and would serve whatever it
+ * points to. A record is the file at the path git lists it under.
+ */
 export async function readVaultFile(root: string, relPath: string): Promise<string> {
   const abs = resolve(root, relPath);
   const rel = relative(root, abs);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
     throw new GitError(`path escapes the vault: ${relPath}`);
   }
+  const realRoot = await realpath(resolve(root));
+  const real = await realpath(abs);
+  if (relative(real, resolve(realRoot, rel)) !== "") {
+    throw new GitError(`path reaches its file through a link: ${relPath}`);
+  }
   return fsReadFile(abs, "utf8");
+}
+
+/**
+ * True when `abs` is the location it names under `root`. Both are resolved
+ * through links first, so a symbolic link or a junction anywhere in the path
+ * makes this false, wherever it points.
+ */
+export async function reachedInPlace(root: string, abs: string): Promise<boolean> {
+  const realRoot = await realpath(resolve(root));
+  const real = await realpath(abs);
+  // path.relative answers "" for one location only, and on Windows it ignores
+  // case, as the file system does.
+  return relative(real, resolve(realRoot, relative(resolve(root), abs))) === "";
+}
+
+/**
+ * True when a link stands in the way of `abs`, the last component included.
+ * Nothing at the path is not a link. Whatever is there has to be the location
+ * the path names: writeFile follows a link, so a record would land wherever
+ * it points.
+ */
+export async function linkInTheWay(root: string, abs: string): Promise<boolean> {
+  let candidate = abs;
+  for (;;) {
+    const there = await lstat(candidate).then(
+      () => true,
+      (err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return false;
+        throw err;
+      },
+    );
+    // The deepest entry that exists decides. A path that is in place has no
+    // link above it either, so nothing further up needs to be looked at.
+    if (there) return !(await reachedInPlace(root, candidate).catch(() => false));
+    const parent = dirname(candidate);
+    if (parent === candidate) return false;
+    candidate = parent;
+  }
 }
 
 /** List tracked files under a pathspec. */
