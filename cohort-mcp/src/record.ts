@@ -75,11 +75,13 @@ const metaSchema = z.object({
   confidence: z.enum(["low", "medium", "high"]),
   added: z.string().regex(DATE, "must be YYYY-MM-DD"),
   review_by: dateOrNull,
-  supersedes: z.union([z.string(), z.null()]),
+  // A reference to another record, so a short scalar like the rest. Left open,
+  // cohort_why would hand back whatever a record file carries here.
+  supersedes: z.union([safeScalar, z.null()]),
   verified_by: z.union([safeScalar, z.null()]),
   owner: safeScalar.optional(),
   state: z.enum(["open", "blocked", "done"]).optional(),
-  blocked_on: z.union([z.string(), z.null()]).optional(),
+  blocked_on: z.union([safeScalar, z.null()]).optional(),
   source: sourceSchema,
 });
 

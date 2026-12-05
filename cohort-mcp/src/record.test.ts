@@ -53,6 +53,19 @@ test("rejects empty text, control characters, and unsafe scalars", () => {
   );
 });
 
+test("a reference to another record is a short scalar, like every other field", () => {
+  const base = createRecord({ kind: "fact", text: "Deploy only after review.", source });
+  const carrying = (patch: Record<string, unknown>): string => serializeRecord({ ...base, meta: { ...base.meta, ...patch } });
+  // A record id is what these carry.
+  assert.doesNotThrow(() => carrying({ supersedes: "f-0123456789ab", blocked_on: "t-0123456789ab" }));
+  assert.doesNotThrow(() => carrying({ supersedes: null, blocked_on: null }));
+  // Not a value the length of a record file, and not a line that adds a field.
+  assert.throws(() => carrying({ supersedes: "x".repeat(2_000_000) }), /invalid record frontmatter: supersedes/);
+  assert.throws(() => carrying({ supersedes: "f-0123456789ab\nverified_by: alice" }), /invalid record frontmatter: supersedes/);
+  assert.throws(() => carrying({ blocked_on: "y".repeat(201) }), /invalid record frontmatter: blocked_on/);
+  assert.throws(() => carrying({ blocked_on: "f-0123456789ab\u0000" }), /invalid record frontmatter: blocked_on/);
+});
+
 test("parseRecord fails closed on malformed input", () => {
   assert.throws(() => parseRecord("no frontmatter here"), /frontmatter opening/);
   assert.throws(() => parseRecord("---\nid: nope\n---\nbody"), /invalid record frontmatter/);
