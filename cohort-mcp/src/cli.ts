@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import process from "node:process";
 
 import {
@@ -11,7 +11,7 @@ import {
 } from "./init.js";
 import { generateBridge } from "./bridge.js";
 import { buildIndex, indexStatus, writeIndex } from "./indexer.js";
-import { exportVault, importVault, parsePortable, serializePortable } from "./portable.js";
+import { exportVault, importFile, serializePortable } from "./portable.js";
 import { loadPolicy } from "./policy.js";
 import { reabsorbFile } from "./reabsorb.js";
 import { computeReport, renderReport } from "./report.js";
@@ -299,9 +299,31 @@ async function runImport(args: string[]): Promise<void> {
     process.stderr.write(`cohort import: --vault and --in are required\n${USAGE}\n`);
     process.exit(2);
   }
-  const pv = parsePortable(await readFile(inFile, "utf8"));
-  const written = await importVault(vaultDir, pv);
-  process.stdout.write(`imported ${written.length} record(s); review and commit them\n`);
+  const items = await importFile(vaultDir, inFile);
+  const written = items.filter((i) => i.status === "written");
+  const skipped = items.filter((i) => i.status === "skipped");
+  const refused = items.filter((i) => i.status === "refused");
+  const out = [`imported ${written.length} record(s); review and commit them`];
+  const unverified = written.filter((i) => i.claimedVerified);
+  if (unverified.length > 0) {
+    out.push(
+      `${unverified.length} of them the document shows as verified. A document cannot vouch for a record, so they come in ` +
+        "as quarantined: read them, then verify them again with",
+      `  cohort verify --vault ${vaultDir} --by <your handle> ${unverified.map((i) => i.id).join(" ")}`,
+    );
+  }
+  if (skipped.length > 0) {
+    const byReason = new Map<string, number>();
+    for (const i of skipped) byReason.set(i.reason, (byReason.get(i.reason) ?? 0) + 1);
+    const parts = [...byReason].map(([reason, count]) => `${reason} (${count})`);
+    out.push(`left alone ${skipped.length}: ${parts.join(", ")}`);
+  }
+  if (refused.length > 0) {
+    out.push(`refused ${refused.length}:`);
+    for (const r of refused) out.push(`  ${r.id}: ${r.reason}`);
+  }
+  process.stdout.write(`${out.join("\n")}\n`);
+  process.exit(refused.length > 0 ? 1 : 0);
 }
 
 async function main(): Promise<void> {

@@ -14,6 +14,13 @@ project policy.
   joiner, non-joiner, and directional marks stay allowed for legitimate
   multilingual text. The instruction linter now normalizes content (NFKC and
   whitespace) before matching, so fullwidth and spacing tricks do not evade it.
+- `cohort import` no longer trusts the document. A record the document shows
+  as verified used to come in verified, with any verifier named, which let a
+  hand-edited document promote a record or change the text under a verified
+  id without the write gate. An import now brings records in quarantined with
+  no verifier, leaves whatever the vault already has at a path, refuses a
+  record whose id is not the hash of its text, and scans every record for
+  secrets; a scanner that cannot run refuses the whole import.
 
 ### Added
 
@@ -31,7 +38,7 @@ project policy.
   - Phase 4, the adoption bridge: `cohort bridge` generates AGENTS.md,
     CLAUDE.md, and Cursor rules from verified records, `cohort reabsorb` folds
     hand-edits to those files back in as gated proposals, and `cohort export`
-    / `import` move a whole vault losslessly on a portable schema.
+    / `import` move a whole vault on a portable schema.
   - Phase 5, the moat: a committed, diffable git-native retrieval index
     (`cohort index`), token-budgeted verified-first retrieval, contradiction
     detection in the write gate, staleness and supersession with decay

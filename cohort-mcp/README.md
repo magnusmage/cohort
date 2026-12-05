@@ -78,7 +78,7 @@ cohort index --vault <dir>                        # build the committed, diffabl
 cohort bridge --vault <dir>                       # generate AGENTS.md, CLAUDE.md, Cursor rules from the vault
 cohort reabsorb --vault <dir> --file <name>       # reabsorb hand-edits to a generated file as gated proposals
 cohort export --vault <dir> --out <file>          # export the whole vault to a portable JSON document
-cohort import --vault <dir> --in <file>           # import records from a portable document (writes, you commit)
+cohort import --vault <dir> --in <file>           # import records from a portable document (writes, you commit; none comes in verified)
 ```
 
 `verify` and `supersede` are CLI commands rather than tools so the model can
@@ -97,7 +97,10 @@ The adoption bridge keeps the files teams already use. `bridge` generates
 AGENTS.md, CLAUDE.md, and Cursor rules from the vault's verified records;
 `reabsorb` turns hand-edits to those files back into gated proposals, so the
 vault stays the source of truth and nothing is written back silently; `export`
-and `import` move a whole vault losslessly on a portable schema.
+and `import` move a whole vault on a portable schema. An import cannot vouch
+for a record: whatever the document says, its records come in quarantined and
+uncommitted for a human to verify, nothing already in the vault is overwritten,
+and every record is scanned for secrets first.
 
 The retrieval index is a committed, diffable JSON document under
 `.cohort/index/`, built from the vault's records. `index` rebuilds it and

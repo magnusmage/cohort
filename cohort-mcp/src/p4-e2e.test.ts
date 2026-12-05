@@ -60,11 +60,17 @@ test("bridge, then reabsorb a hand edit, then round-trip export/import", async (
   assert.equal(results[0]?.decision, "pending", "the hand edit is held, not written back");
   assert.equal(await revParse(root, "main"), before);
 
-  // Round-trip the vault through the portable format.
+  // Round-trip the vault through the portable format. The text comes back;
+  // the verification does not, because a document cannot vouch for a record.
   const pv = await exportVault(root);
   assert.deepStrictEqual(parsePortable(serializePortable(pv)), pv);
   const dest = await mkdtemp(join(tmpdir(), "cohort-p4e2e-dest-"));
-  const written = await importVault(dest, pv);
-  const reread = parseRecord(await readFile(join(dest, written[0] ?? ""), "utf8"));
-  assert.deepStrictEqual(reread, pv.records[0]);
+  const items = await importVault(dest, pv, { scanner: clean });
+  const item = items[0];
+  assert.ok(item?.status === "written");
+  const reread = parseRecord(await readFile(join(dest, item.path), "utf8"));
+  assert.equal(reread.text, pv.records[0]?.text);
+  assert.equal(reread.meta.id, pv.records[0]?.meta.id);
+  assert.equal(reread.meta.status, "quarantined");
+  assert.equal(item.claimedVerified, true, "the import says the document showed this record as verified");
 });
