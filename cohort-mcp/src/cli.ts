@@ -240,8 +240,13 @@ async function runBridge(args: string[]): Promise<void> {
     process.stderr.write(`cohort bridge: --vault is required\n${USAGE}\n`);
     process.exit(2);
   }
-  const { written } = await generateBridge(vaultDir, { includeQuarantined });
+  const { written, skipped } = await generateBridge(vaultDir, { includeQuarantined });
   for (const path of written) process.stdout.write(`generated ${path}\n`);
+  for (const { target } of skipped) {
+    process.stdout.write(
+      `left ${target} alone: it exists and was not written by cohort. Reabsorb its edits, or remove it to have it generated\n`,
+    );
+  }
 }
 
 async function runReabsorb(args: string[]): Promise<void> {

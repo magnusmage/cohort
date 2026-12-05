@@ -63,6 +63,28 @@ test("regenerating is idempotent (byte-identical)", async () => {
   assert.equal(first, second);
 });
 
+test("a target the team wrote itself is left alone, and the result names it", async () => {
+  const root = await vaultWith(RECORDS);
+  const handwritten = "# Our own instructions\n\nAsk before deleting anything.\n";
+  await writeFile(join(root, "CLAUDE.md"), handwritten);
+
+  const { written, skipped } = await generateBridge(root);
+  assert.equal(await readFile(join(root, "CLAUDE.md"), "utf8"), handwritten, "not replaced");
+  assert.deepEqual(written, ["AGENTS.md", ".cursor/rules/cohort.mdc"]);
+  assert.deepEqual(skipped, [{ target: "CLAUDE.md", reason: "exists and was not written by cohort" }]);
+});
+
+test("a generated file is regenerated even after a hand edit, as the marker says", async () => {
+  const root = await vaultWith(RECORDS);
+  await generateBridge(root);
+  const path = join(root, "AGENTS.md");
+  await writeFile(path, `${await readFile(path, "utf8")}- A hand edit, which the marker says is not kept.\n`);
+
+  const { skipped } = await generateBridge(root);
+  assert.deepEqual(skipped, []);
+  assert.doesNotMatch(await readFile(path, "utf8"), /hand edit/);
+});
+
 test("include-quarantined widens the generated content", async () => {
   const root = await vaultWith(RECORDS);
   const { body } = await generateBridge(root, { includeQuarantined: true });
