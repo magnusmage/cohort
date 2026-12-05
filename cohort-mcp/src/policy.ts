@@ -29,6 +29,30 @@ const loadMode = z.enum(["ask", "auto", "manual"]);
 const proposeMode = z.enum(["ask", "auto", "never"]);
 const onWrite = z.enum(["pull_request", "direct_commit"]);
 
+/**
+ * How many times one glob may use `*`, not counting a lone `**` segment.
+ *
+ * Matching works by backtracking, and every extra `*` that can absorb a run of
+ * the same character multiplies the work. Measured with picomatch 4.0.7 on a
+ * path of 240 equal characters: 0.2 s against four of them, 10 s against five,
+ * a minute against six. Four is well past what a path rule needs. A rule of a
+ * lone double star and a segment such as `*secret*` uses two.
+ */
+export const MAX_STAR_RUNS = 4;
+
+function starRuns(glob: string): number {
+  let runs = 0;
+  for (const segment of glob.split("/")) {
+    if (segment === "**") continue;
+    runs += segment.match(/\*+/g)?.length ?? 0;
+  }
+  return runs;
+}
+
+const glob = z.string().refine((g) => starRuns(g) <= MAX_STAR_RUNS, {
+  message: `a glob may use \`*\` at most ${MAX_STAR_RUNS} times; a lone \`**\` does not count`,
+});
+
 const rule = z.object({
   load: loadMode.optional(),
   propose: proposeMode.optional(),
@@ -40,9 +64,9 @@ const policySchema = z.object({
   classes: z.record(z.string(), rule).default({}),
   paths: z
     .object({
-      readable: z.array(z.string()).default([]),
-      writable: z.array(z.string()).default([]),
-      deny: z.array(z.string()).default([]),
+      readable: z.array(glob).default([]),
+      writable: z.array(glob).default([]),
+      deny: z.array(glob).default([]),
     })
     .default({ readable: [], writable: [], deny: [] }),
   agents: z.record(z.string(), rule).default({}),

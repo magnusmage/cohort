@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { git, revParse } from "./git.js";
-import { type GateDeps, runGate } from "./gate.js";
+import { type GateDeps, matcherFor, matchesAny, runGate } from "./gate.js";
 import { loadPolicyFromText } from "./policy.js";
 import { createRecord } from "./record.js";
 import type { ScanResult, SecretScanner } from "./scan.js";
@@ -193,4 +193,13 @@ test("no declared class never auto-lands, even under auto defaults", async () =>
     { scanner: clean },
   );
   assert.equal(d.decision, "pending");
+});
+
+test("a glob list is compiled once and kept for as long as the list is", () => {
+  const globs = ["facts/**"];
+  assert.equal(matcherFor(globs), matcherFor(globs), "the same list gets the same matcher");
+  assert.notEqual(matcherFor(["facts/**"]), matcherFor(["facts/**"]), "another list is compiled on its own");
+  assert.equal(matchesAny(globs, "facts/a.md"), true);
+  assert.equal(matchesAny(globs, "decisions/a.md"), false);
+  assert.equal(matchesAny([], "facts/a.md"), false, "an empty list matches nothing");
 });

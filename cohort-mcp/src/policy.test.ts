@@ -104,3 +104,22 @@ test("loadPolicy reads a real vault policy", async () => {
   assert.ok(view.classes.includes("coding-convention"));
   assert.deepEqual(view.paths.deny, ["**/.env"]);
 });
+
+test("a glob that uses `*` too many times fails the policy closed, and says which one", () => {
+  const policy = (deny: string): string =>
+    `defaults: { load: auto, propose: auto, on_write: direct_commit }
+paths:
+  readable: ["facts/**"]
+  writable: ["facts/**"]
+  deny: ["${deny}"]
+`;
+  const loaded = loadPolicyFromText(policy("**/*a*a*a*a*a"));
+  assert.equal(loaded.degraded, true, "five single stars is too many");
+  assert.match(loaded.reason ?? "", /paths\.deny\.0: a glob may use `\*` at most 4 times/);
+  assert.equal(loaded.policy.defaults.propose, "ask", "nothing is auto-permitted meanwhile");
+  assert.deepEqual(loaded.policy.paths.deny, ["**"]);
+
+  // Four is allowed, and a lone ** does not count.
+  assert.equal(loadPolicyFromText(policy("**/*a*a*a*a")).degraded, false);
+  assert.equal(loadPolicyFromText(policy("**/**/**/**/*a*a")).degraded, false);
+});

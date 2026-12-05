@@ -60,9 +60,24 @@ export type GateDecision =
   | { decision: "duplicate"; reason: string }
   | { decision: "conflict"; reason: string };
 
+// One compiled matcher per glob list. The lists belong to a loaded policy and
+// are never changed after that, so the first match pays for the compiling.
+const matchers = new WeakMap<string[], (path: string) => boolean>();
+
+/** The matcher for a glob list: compiled the first time the list is seen, and kept as long as the list is. */
+export function matcherFor(globs: string[]): (path: string) => boolean {
+  let isMatch = matchers.get(globs);
+  if (isMatch === undefined) {
+    isMatch = picomatch(globs, { dot: true });
+    matchers.set(globs, isMatch);
+  }
+  return isMatch;
+}
+
+/** True when the path matches any of the globs. An empty list matches nothing. */
 export function matchesAny(globs: string[], relPath: string): boolean {
   if (globs.length === 0) return false;
-  return picomatch(globs, { dot: true })(relPath);
+  return matcherFor(globs)(relPath);
 }
 
 /** Resolve a target path strictly inside the vault, defending against traversal and symlink escapes. */
