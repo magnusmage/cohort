@@ -97,7 +97,7 @@ and read but never promote or retire a record:
 | `cohort stats` | Report record counts, writebacks, stale records, and current load size. |
 | `cohort report` | Write a self-contained HTML health view of the vault (coverage, contradictions, overdue, approval latency). Local only. |
 | `cohort bridge` / `reabsorb` | Generate AGENTS.md, CLAUDE.md, Cursor rules, and fold hand-edits back as gated proposals. |
-| `cohort export` / `import` | Move a whole vault losslessly on a portable schema. |
+| `cohort export` / `import` | Move a whole vault on a portable schema. Imported records come back unverified. |
 
 The engine and CLI live in [`cohort-mcp/`](cohort-mcp/). It is published to npm
 as [`cohort-mcp`](https://www.npmjs.com/package/cohort-mcp) and listed in the
