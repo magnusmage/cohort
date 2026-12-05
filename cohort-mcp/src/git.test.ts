@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -167,6 +167,82 @@ test("discardUnlanded removes a record that never committed and keeps one that d
   assert.equal(await exists(join(root, draft)), true);
   assert.equal(await discardUnlanded(root, draft, "somebody's draft, not what the landing wrote\n"), true);
   assert.equal(await exists(join(root, draft)), false);
+});
+
+test("a landing waits for the landing another process is making in the same checkout", async () => {
+  const root = await setupRepo();
+  // Stands in for the other process: its lock, then a commit of its own a
+  // moment later, then the release.
+  const lock = join(root, ".git", "cohort-landing.lock");
+  await writeFile(lock, `${process.pid}\n`);
+  const other = (async () => {
+    await new Promise((resolveP) => setTimeout(resolveP, 1500));
+    await writeFile(join(root, "facts", "other.md"), "the other landing's record\n");
+    await stageAndCommit(root, "memory: the other landing", ["facts/other.md"]);
+    await rm(lock);
+  })();
+  await writeFile(join(root, "facts", "ours.md"), "our record\n");
+  const ours = await landWrite(root, { onWrite: "direct_commit", message: "memory: our landing", paths: ["facts/ours.md"] });
+  await other;
+  // Ours went in after the other one, on top of it: no command of the two landings ran inside the other's.
+  assert.equal((await git(["-C", root, "log", "--format=%s", "-3"])).split("\n").join(", "), "memory: our landing, memory: the other landing, init");
+  assert.equal(ours.commit, await revParse(root, "HEAD"));
+  assert.equal(await revParse(root, "origin/main"), ours.commit, "pushed");
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
+  await assert.rejects(() => access(lock), "the lock is gone once the landing is done");
+});
+
+test("a lock left behind by a process that is gone does not hold landings up", async () => {
+  const root = await setupRepo();
+  const lock = join(root, ".git", "cohort-landing.lock");
+  await writeFile(lock, "999999999\n"); // no process runs under this id
+  const past = new Date(Date.now() - 60_000);
+  await utimes(lock, past, past);
+  await writeFile(join(root, "facts", "after-crash.md"), "landed after a crash\n");
+  const ours = await landWrite(root, { onWrite: "direct_commit", message: "memory: after a crash", paths: ["facts/after-crash.md"] });
+  assert.equal(await revParse(root, "origin/main"), ours.commit);
+  await assert.rejects(() => access(lock));
+});
+
+test("two landings at once in one checkout both land, one after the other", async () => {
+  const root = await setupRepo();
+  await writeFile(join(root, "facts", "first.md"), "first\n");
+  await writeFile(join(root, "facts", "second.md"), "second\n");
+  const results = await Promise.all(
+    ["first", "second"].map((name) =>
+      landWrite(root, { onWrite: "direct_commit", message: `memory: ${name}`, paths: [`facts/${name}.md`] }),
+    ),
+  );
+  assert.notEqual(results[0]?.commit, results[1]?.commit);
+  assert.equal(await revParse(root, "origin/main"), await revParse(root, "HEAD"), "both are on the remote");
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
+});
+
+test("committing a path that a commit already holds as it stands is not an error", async () => {
+  const root = await setupRepo();
+  const rel = "facts/already.md";
+  await writeFile(join(root, rel), "committed by the landing before this one\n");
+  const first = await stageAndCommit(root, "memory: first", [rel]);
+  // The landing before it committed this very path while this one waited: the record is in.
+  assert.equal(await stageAndCommit(root, "memory: second", [rel]), first);
+});
+
+test("discardUnlanded takes a staged record back even while another git holds the index", async () => {
+  const root = await setupRepo();
+  const rel = "facts/staged.md";
+  const text = "staged by a landing that never committed\n";
+  await writeFile(join(root, rel), text);
+  await git(["-C", root, "add", "--", rel]);
+  const indexLock = join(root, ".git", "index.lock");
+  await writeFile(indexLock, "");
+  // Held well past the two reads the cleanup starts with, so a cleanup that
+  // gave up at its first refused write would be caught even on a slow machine.
+  const free = setTimeout(() => rm(indexLock), 1500);
+  assert.equal(await discardUnlanded(root, rel, text), true);
+  clearTimeout(free);
+  assert.equal(await exists(join(root, rel)), false);
+  assert.equal(await isTracked(root, rel), false);
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "");
 });
 
 /** Commit one change to facts/seed.md locally and push a conflicting one from a second clone. */

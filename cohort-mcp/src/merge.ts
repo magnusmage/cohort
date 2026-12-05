@@ -1,4 +1,4 @@
-import { isTracked, readVaultFile } from "./git.js";
+import { isCommitted, readVaultFile } from "./git.js";
 import { type VaultRecord, parseRecord, serializeRecord } from "./record.js";
 
 /**
@@ -16,12 +16,18 @@ import { type VaultRecord, parseRecord, serializeRecord } from "./record.js";
  * one and silently drop the human's verification. So before any write the gate
  * classifies the target:
  *
- *  - absent     nothing there, or a copy of the incoming record that git does
- *               not track (what a failed landing leaves behind); write normally
- *  - duplicate  the same id is already present; keep what is there, skip the
+ *  - absent     nothing there, or an uncommitted copy of the incoming record
+ *               (what a failed or interrupted landing leaves behind, staged or
+ *               not); write normally
+ *  - duplicate  a commit holds the same id; keep what is there, skip the
  *               write (dedup), and report the existing record's status
  *  - conflict   a different or unparseable record occupies the path; surface it
  *               for a human and never overwrite
+ *
+ * In the vault means in a commit. A copy that is only in this checkout, staged
+ * or not, is in nobody else's clone, so it cannot make the record a duplicate:
+ * two servers landing at once used to leave a record staged, and every later
+ * proposal of it was answered "already exists" while no commit held it.
  */
 
 export type MergeClassification =
@@ -50,13 +56,13 @@ export async function classifyAgainstExisting(
   if (existing.meta.id !== incoming.meta.id) {
     return { kind: "conflict", reason: `a different record (${existing.meta.id}) occupies this path` };
   }
-  // Same id means the same normalized text. A copy git does not track is not in
-  // the vault (the engine lists records through git), so it does not make the
-  // record a duplicate. It counts as free only when it is exactly the record
-  // about to be written, which is what a failed landing leaves behind. Any other
-  // untracked file here is somebody's draft, often with a verification stamp of
-  // its own: writing over it would replace that with the machine's copy.
-  if (!(await isTracked(root, relPath))) {
+  // Same id means the same normalized text. A copy that is only in this
+  // checkout is not in the vault, so it does not make the record a duplicate.
+  // It counts as free only when it is exactly the record about to be written,
+  // which is what a failed landing leaves behind. Any other uncommitted file
+  // here is somebody's draft, often with a verification stamp of its own:
+  // writing over it would replace that with the machine's copy.
+  if (!(await isCommitted(root, relPath))) {
     return raw === serializeRecord(incoming)
       ? { kind: "absent" }
       : { kind: "conflict", reason: "an uncommitted copy of this record that differs from the incoming one occupies this path; commit or remove it by hand" };
