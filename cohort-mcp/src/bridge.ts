@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { listTracked, readVaultFile } from "./git.js";
@@ -13,7 +13,8 @@ import { type VaultRecord, parseRecord } from "./record.js";
  * are left out. Rendering is deterministic (records sorted by id and grouped by
  * kind) and idempotent, so regenerating produces byte-identical files. The vault
  * stays the source of truth: a generated marker says hand edits are reabsorbed as
- * gated proposals (P4-2), not kept.
+ * gated proposals (P4-2), not kept, and the marker is what tells a generated
+ * file from one the team wrote itself. Only a generated file is replaced.
  */
 
 const RECORD_DIRS = ["facts", "decisions", "threads"];
@@ -66,21 +67,48 @@ export function renderBridge(records: VaultRecord[]): string {
   return `${parts.join("\n\n")}\n`;
 }
 
-/** Render and write all bridge targets under the vault root. Idempotent. */
-export async function generateBridge(
-  root: string,
-  opts: BridgeOptions = {},
-): Promise<{ body: string; written: string[] }> {
+/** A bridge target that was not written, and why. */
+export interface BridgeSkipped {
+  target: string;
+  reason: string;
+}
+
+export interface BridgeResult {
+  body: string;
+  written: string[];
+  skipped: BridgeSkipped[];
+}
+
+/**
+ * Render and write the bridge targets under the vault root. Idempotent.
+ *
+ * A target that exists without the generated marker was not written by cohort:
+ * it is a file the team keeps, such as its own CLAUDE.md. It is left as it is
+ * and named in `skipped`, so a generated file never replaces a hand-written one.
+ */
+export async function generateBridge(root: string, opts: BridgeOptions = {}): Promise<BridgeResult> {
   const records = await collectRecords(root, opts.includeQuarantined ?? false);
   const body = renderBridge(records);
   const written: string[] = [];
+  const skipped: BridgeSkipped[] = [];
   for (const target of BRIDGE_TARGETS) {
     const abs = join(root, target);
+    let present: string | null;
+    try {
+      present = await readFile(abs, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      present = null;
+    }
+    if (present !== null && !present.includes(GENERATED_MARKER)) {
+      skipped.push({ target, reason: "exists and was not written by cohort" });
+      continue;
+    }
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, body, "utf8");
     written.push(target);
   }
-  return { body, written };
+  return { body, written, skipped };
 }
 
 /** Default entry for the CLI: resolve the vault root from the environment. */
@@ -88,7 +116,7 @@ export async function defaultGenerateBridge(
   env: Record<string, string | undefined>,
   cwd: string,
   opts: BridgeOptions = {},
-): Promise<{ body: string; written: string[] }> {
+): Promise<BridgeResult> {
   const root = env.COHORT_VAULT_DIR ?? cwd;
   return generateBridge(root, opts);
 }
