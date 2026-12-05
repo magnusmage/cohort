@@ -40,6 +40,18 @@ export async function supersedeRecord(
   try {
     const oldRecord = parseRecord(await readVaultFile(root, oldPath));
     const newRecord = parseRecord(await readVaultFile(root, newPath));
+    // A retired record is out of load for good. Retiring its replacement with
+    // it would take both out, and the command would still answer "superseded".
+    // Every cycle has to pass through a step like that, so this one refusal
+    // keeps supersession a line and not a loop.
+    if (newRecord.meta.status === "superseded") {
+      return {
+        oldId,
+        newId,
+        status: "error",
+        reason: `${newId} is itself superseded, so it cannot replace ${oldId}: that would retire both`,
+      };
+    }
     oldRecord.meta.status = "superseded";
     newRecord.meta.supersedes = oldId;
     await writeFile(join(root, oldPath), serializeRecord(oldRecord), "utf8");
