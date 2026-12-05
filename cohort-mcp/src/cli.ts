@@ -11,7 +11,7 @@ import {
 } from "./init.js";
 import { generateBridge } from "./bridge.js";
 import { buildIndex, indexStatus, writeIndex } from "./indexer.js";
-import { exportVault, importVault, parsePortable, serializePortable } from "./portable.js";
+import { exportVaultReport, importVault, parsePortable, serializePortable } from "./portable.js";
 import { loadPolicy } from "./policy.js";
 import { reabsorbFile } from "./reabsorb.js";
 import { computeReport, renderReport } from "./report.js";
@@ -277,13 +277,19 @@ async function runExport(args: string[]): Promise<void> {
     process.stderr.write(`cohort export: --vault is required\n${USAGE}\n`);
     process.exit(2);
   }
-  const pv = await exportVault(vaultDir);
+  const { document: pv, skipped } = await exportVaultReport(vaultDir);
   const json = serializePortable(pv);
   if (out) {
     await writeFile(out, json, "utf8");
     process.stdout.write(`exported ${pv.records.length} record(s) to ${out}\n`);
   } else {
     process.stdout.write(json);
+  }
+  // Written to stderr, so that the document on stdout stays a document.
+  if (skipped.length > 0) {
+    process.stderr.write(`left out ${skipped.length} tracked record file(s) that could not be read:\n`);
+    for (const { path, reason } of skipped) process.stderr.write(`  ${path}: ${reason}\n`);
+    process.exit(1);
   }
 }
 
