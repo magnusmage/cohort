@@ -22,18 +22,36 @@ export class GitError extends Error {
 
 const MAX_BUFFER = 16 * 1024 * 1024;
 
-/** Run a program with an argv array. No shell, so values are passed literally. */
-function run(file: string, args: string[], cwd?: string): Promise<string> {
+/** How long one command may take. A push waiting on a credential prompt would otherwise never return. */
+const PROCESS_TIMEOUT_MS = 120_000;
+
+/**
+ * Run a program with an argv array and a time limit. No shell, so values are
+ * passed literally. Rejects when the program exits non-zero, is stopped, or
+ * does not finish in time.
+ */
+export function runProgram(
+  file: string,
+  args: string[],
+  opts: { cwd?: string; timeoutMs?: number } = {},
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? PROCESS_TIMEOUT_MS;
   return new Promise((resolveP, rejectP) => {
-    execFile(file, args, { cwd, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
+    execFile(file, args, { cwd: opts.cwd, maxBuffer: MAX_BUFFER, timeout: timeoutMs }, (err, stdout, stderr) => {
       if (err) {
-        const detail = String(stderr).trim() || err.message;
+        const detail = err.killed
+          ? `did not finish within ${timeoutMs / 1000} s and was stopped`
+          : String(stderr).trim() || err.message;
         rejectP(new GitError(`${file} ${args.join(" ")}: ${detail}`));
       } else {
         resolveP(String(stdout));
       }
     });
   });
+}
+
+function run(file: string, args: string[], cwd?: string): Promise<string> {
+  return runProgram(file, args, { cwd });
 }
 
 /** Run git and return trimmed stdout. */

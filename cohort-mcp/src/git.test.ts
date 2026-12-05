@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 
 import {
@@ -12,11 +13,20 @@ import {
   listTracked,
   readVaultFile,
   revParse,
+  runProgram,
   sanitizeRefSegment,
   stageAndCommit,
   uniqueBranchName,
   vaultRoot,
 } from "./git.js";
+
+test("a command that does not finish in time is stopped, and the error says so", async () => {
+  await assert.rejects(
+    () => runProgram(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { timeoutMs: 300 }),
+    /did not finish within 0.3 s and was stopped/,
+  );
+  assert.equal(await runProgram(process.execPath, ["-e", "process.stdout.write('finished')"]), "finished");
+});
 
 /** A bare remote plus a configured working clone with one seed commit on main. */
 async function setupRepo(): Promise<string> {
