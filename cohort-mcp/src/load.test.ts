@@ -142,6 +142,16 @@ test("retrieval stays within a hard token budget and counts the rest withheld", 
   assert.match(result.text, /retrieval budget: ~\d+ of 300 tokens used/);
 });
 
+test("a record whose file name has characters outside ASCII loads", async () => {
+  const root = await setupVault();
+  await git(["-C", root, "config", "core.quotepath", "true"]);
+  await write(root, "facts/café-ü-日本語.md", "Backups run nightly at two.");
+  await git(["-C", root, "add", "-A"]);
+  await git(["-C", root, "commit", "-qm", "a record with a name outside ASCII"]);
+  const result = await loadContext(root, POLICY, AGENT);
+  assert.match(result.text, /Backups run nightly at two/);
+});
+
 test("the budget is spent verified-first", async () => {
   const body = (tag: string): string => `${tag}: ${"word ".repeat(160)}`;
   const root = await vaultWith([
