@@ -5,7 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import picomatch from "picomatch";
 
 import { type Contradiction, detectContradiction } from "./contradiction.js";
-import { type PrOpener, landWrite } from "./git.js";
+import { linkInTheWay, type PrOpener, landWrite } from "./git.js";
 import { lintForInjection } from "./lint.js";
 import { classifyAgainstExisting } from "./merge.js";
 import { HARD_NEVER_CLASSES, type LoadedPolicy, resolveEffective } from "./policy.js";
@@ -76,26 +76,10 @@ export async function canonicalizeWithinVault(root: string, relPath: string): Pr
   if (rel === ".cohort" || rel.startsWith(`.cohort${sep}`)) {
     throw new GateReject(".cohort is not writable by the model");
   }
-  // Walk up to the deepest existing ancestor and make sure its real path
-  // still lives inside the vault, so a symlink cannot redirect the write out.
-  let ancestor = dirname(abs);
-  for (;;) {
-    let real: string | null;
-    try {
-      real = await realpath(ancestor);
-    } catch {
-      real = null;
-    }
-    if (real !== null) {
-      const relReal = relative(realRoot, real);
-      if (relReal.startsWith("..") || isAbsolute(relReal)) {
-        throw new GateReject("path escapes the vault through a symlink");
-      }
-      break;
-    }
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
+  // A link anywhere in the way, the file itself included, would be written
+  // through to wherever it points.
+  if (await linkInTheWay(realRoot, abs)) {
+    throw new GateReject(`a link stands in the way of this path, and a write never goes through one: ${relPath}`);
   }
   return rel.split(sep).join("/");
 }
