@@ -61,6 +61,36 @@ test("writeDesktopConfig writes, preserves, and is idempotent", async () => {
   assert.ok(parsed.mcpServers.cohort?.args.includes(PINNED_SPEC));
 });
 
+test("writeDesktopConfig reads a config that starts with a byte-order mark, and keeps its servers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cohort-init-"));
+  const path = join(dir, "claude_desktop_config.json");
+  await writeFile(path, `\uFEFF${JSON.stringify({ mcpServers: { other: { command: "x", args: [], env: {} } } })}`);
+  await writeDesktopConfig(path, serverEntry(opts));
+  const text = await readFile(path, "utf8");
+  const parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as { mcpServers: Record<string, unknown> };
+  assert.ok(parsed.mcpServers.other, "other server preserved");
+  assert.ok(parsed.mcpServers.cohort, "cohort added");
+  assert.equal(text.startsWith("\uFEFF"), false, "the mark is not written back");
+});
+
+test("writeDesktopConfig refuses a config it cannot read, and leaves the file as it was", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cohort-init-"));
+  const cases: Array<[string, string, RegExp]> = [
+    ["comment", '{\n  // added by hand\n  "mcpServers": {}\n}', /not valid JSON; nothing was written/],
+    ["array", JSON.stringify([{ mcpServers: {} }]), /does not hold a JSON object; nothing was written/],
+    ["string", '"a file that is not a config"', /does not hold a JSON object; nothing was written/],
+    ["null", "null", /does not hold a JSON object; nothing was written/],
+    ["servers-array", JSON.stringify({ mcpServers: [{ command: "x" }] }), /no object under mcpServers.*nothing was written/],
+    ["servers-string", JSON.stringify({ mcpServers: "elsewhere" }), /no object under mcpServers.*nothing was written/],
+  ];
+  for (const [name, content, message] of cases) {
+    const path = join(dir, `${name}.json`);
+    await writeFile(path, content);
+    await assert.rejects(() => writeDesktopConfig(path, serverEntry(opts)), message, name);
+    assert.equal(await readFile(path, "utf8"), content, `${name}: the file is left as it was`);
+  }
+});
+
 test("seedPolicy writes a valid policy once and never clobbers", async () => {
   const dir = await mkdtemp(join(tmpdir(), "cohort-init-"));
   assert.equal(await seedPolicy(dir), true);
