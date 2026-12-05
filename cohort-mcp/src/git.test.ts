@@ -50,6 +50,18 @@ test("listTracked returns tracked files", async () => {
   assert.deepEqual(await listTracked(root, "facts"), ["facts/seed.md"]);
 });
 
+test("listTracked names a file with characters outside ASCII as it is spelled", async () => {
+  const root = await setupRepo();
+  // git quotes such a name unless told otherwise; set it, so the test does not
+  // depend on the git configuration of the machine it runs on.
+  await git(["-C", root, "config", "core.quotepath", "true"]);
+  const name = "facts/café-ü-日本語.md";
+  await writeFile(join(root, name), "# café\n");
+  await git(["-C", root, "add", "--", name]);
+  assert.deepEqual(await listTracked(root, "facts"), [name, "facts/seed.md"]);
+  assert.match(await readVaultFile(root, name), /café/, "and the name opens the file");
+});
+
 test("pull_request write branches and never touches the default branch", async () => {
   const root = await setupRepo();
   const mainBefore = await revParse(root, "main");

@@ -82,10 +82,16 @@ export async function readVaultFile(root: string, relPath: string): Promise<stri
   return fsReadFile(abs, "utf8");
 }
 
-/** List tracked files under a pathspec. */
+/**
+ * List tracked files under a pathspec, each named exactly as it is spelled.
+ *
+ * The list comes NUL-separated (`-z`). In git's default line output a name
+ * with characters outside ASCII is quoted with its bytes in octal escapes, so
+ * the name returned is not the name on disk and the file cannot be opened.
+ */
 export async function listTracked(root: string, pathspec = "."): Promise<string[]> {
-  const out = await git(["-C", root, "ls-files", "--", pathspec]);
-  return out ? out.split("\n").filter(Boolean) : [];
+  const out = await run("git", ["-C", root, "ls-files", "-z", "--", pathspec]);
+  return out.split("\0").filter(Boolean);
 }
 
 /** Stage the given paths and commit with DCO sign-off. Returns the commit sha. */
