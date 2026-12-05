@@ -104,14 +104,46 @@ export async function revParse(root: string, ref: string): Promise<string> {
   return git(["-C", root, "rev-parse", ref]);
 }
 
-/** The vault's default branch, or "main" when it cannot be resolved. */
+/**
+ * The vault's default branch, as the remote has it.
+ *
+ * `refs/remotes/origin/HEAD` is what a clone records. A repository made with
+ * `git init` and a remote added by hand does not have it, so the remote is
+ * asked. When it cannot be reached, one branch that exists is taken. Two
+ * candidates, or none, are an error: a guess of "main" made every landing fail
+ * on a vault whose branch is master, and said nothing about why.
+ */
 export async function defaultBranch(root: string): Promise<string> {
-  try {
-    const ref = await git(["-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-    return ref.replace(/^origin\//, "");
-  } catch {
-    return "main";
-  }
+  const recorded = await git(["-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).then(
+    (ref) => ref.replace(/^origin\//, ""),
+    () => null,
+  );
+  if (recorded) return recorded;
+  const asked = await git(["-C", root, "ls-remote", "--symref", "origin", "HEAD"]).then(
+    (out) => /^ref: refs\/heads\/(\S+)$/m.exec(out)?.[1] ?? null,
+    () => null,
+  );
+  if (asked) return asked;
+  const present = await git([
+    "-C",
+    root,
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads/main",
+    "refs/heads/master",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+  ]).then(
+    (out) => [...new Set(out.split("\n").filter(Boolean).map((ref) => ref.replace(/^origin\//, "")))],
+    () => [],
+  );
+  const [only, other] = present;
+  if (only !== undefined && other === undefined) return only;
+  throw new GitError(
+    other !== undefined
+      ? "the vault has both main and master, and its remote cannot be reached to say which is the default. Run: git remote set-head origin -a"
+      : "the vault has neither main nor master, and its remote cannot be reached to say which branch is the default",
+  );
 }
 
 export async function createBranch(root: string, name: string): Promise<void> {
