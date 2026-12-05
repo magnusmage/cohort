@@ -65,14 +65,40 @@ export function mergeDesktopConfig(existing: Record<string, unknown>, entry: Mcp
   return { ...existing, mcpServers: servers };
 }
 
+/**
+ * The config file as an object. An absent file is an empty config. Anything
+ * else has to parse as a JSON object, with an object under mcpServers, or the
+ * read refuses: the file belongs to another tool, and one this cannot read is
+ * not one it may overwrite.
+ */
+async function readDesktopConfig(path: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw err;
+  }
+  let parsed: unknown;
+  try {
+    // A byte-order mark, as Windows editors write one, is tolerated on the way in.
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (err) {
+    throw new Error(`${path} is not valid JSON; nothing was written, so fix the file by hand first`, { cause: err });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${path} does not hold a JSON object; nothing was written, so fix the file by hand first`);
+  }
+  const { mcpServers } = parsed as Record<string, unknown>;
+  if (mcpServers !== undefined && (mcpServers === null || typeof mcpServers !== "object" || Array.isArray(mcpServers))) {
+    throw new Error(`${path} has no object under mcpServers, so its servers cannot be kept; nothing was written, so fix the file by hand first`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
 /** Write the Claude Desktop config idempotently, preserving any other servers already present. */
 export async function writeDesktopConfig(path: string, entry: McpServerEntry): Promise<void> {
-  let existing: Record<string, unknown>;
-  try {
-    existing = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
-  } catch {
-    existing = {};
-  }
+  const existing = await readDesktopConfig(path);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(mergeDesktopConfig(existing, entry), null, 2)}\n`, "utf8");
 }
