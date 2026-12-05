@@ -24,20 +24,38 @@ export interface PortableVault {
   records: VaultRecord[];
 }
 
-/** Collect every record in the vault into a deterministic portable document. */
-export async function exportVault(root: string): Promise<PortableVault> {
+/** A tracked record file that is not in the document, and why. */
+export interface ExportSkipped {
+  path: string;
+  reason: string;
+}
+
+export interface ExportReport {
+  document: PortableVault;
+  /** Tracked record files left out of the document. An export that leaves one out is not a complete copy. */
+  skipped: ExportSkipped[];
+}
+
+/** Collect every record into a deterministic portable document, and say which files it could not read. */
+export async function exportVaultReport(root: string): Promise<ExportReport> {
   const tracked = await listTracked(root, ".");
   const files = tracked.filter((f) => f.endsWith(".md") && RECORD_DIRS.some((d) => f.startsWith(`${d}/`)));
   const records: VaultRecord[] = [];
+  const skipped: ExportSkipped[] = [];
   for (const f of files) {
     try {
       records.push(parseRecord(await readVaultFile(root, f)));
-    } catch {
-      // skip unreadable
+    } catch (err) {
+      skipped.push({ path: f, reason: err instanceof Error ? err.message : String(err) });
     }
   }
   records.sort((a, b) => (a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0));
-  return { version: PORTABLE_VERSION, records };
+  return { document: { version: PORTABLE_VERSION, records }, skipped };
+}
+
+/** Collect every record in the vault into a deterministic portable document. */
+export async function exportVault(root: string): Promise<PortableVault> {
+  return (await exportVaultReport(root)).document;
 }
 
 export function serializePortable(pv: PortableVault): string {
