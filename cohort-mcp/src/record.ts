@@ -60,7 +60,20 @@ function hasDisallowedFormat(text: string): boolean {
 }
 
 const safeScalar = z.string().regex(SAFE_SCALAR, "must be a short scalar with no control characters");
-const dateOrNull = z.union([z.string().regex(DATE, "must be YYYY-MM-DD"), z.null()]);
+
+/** True for a day that exists on the calendar, written as YYYY-MM-DD. The pattern alone lets 2026-02-30 through. */
+function isCalendarDate(text: string): boolean {
+  const [year, month, day] = text.split("-").map(Number);
+  if (year === undefined || month === undefined || day === undefined) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+const date = z
+  .string()
+  .regex(DATE, "must be YYYY-MM-DD")
+  .refine(isCalendarDate, "must be a day that exists");
+const dateOrNull = z.union([date, z.null()]);
 
 const sourceSchema = z.object({
   agent: safeScalar,
@@ -73,7 +86,7 @@ const metaSchema = z.object({
   kind: z.enum(["fact", "decision", "thread"]),
   status: z.enum(["proposed", "quarantined", "verified", "superseded"]),
   confidence: z.enum(["low", "medium", "high"]),
-  added: z.string().regex(DATE, "must be YYYY-MM-DD"),
+  added: date,
   review_by: dateOrNull,
   supersedes: z.union([z.string(), z.null()]),
   verified_by: z.union([safeScalar, z.null()]),
