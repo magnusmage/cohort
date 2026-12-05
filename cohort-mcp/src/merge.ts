@@ -1,4 +1,4 @@
-import { readVaultFile } from "./git.js";
+import { isTracked, readVaultFile } from "./git.js";
 import { type VaultRecord, parseRecord } from "./record.js";
 
 /**
@@ -16,7 +16,8 @@ import { type VaultRecord, parseRecord } from "./record.js";
  * one and silently drop the human's verification. So before any write the gate
  * classifies the target:
  *
- *  - absent     nothing there; write normally
+ *  - absent     nothing there, or a copy of the incoming record that git does
+ *               not track (what a failed landing leaves behind); write normally
  *  - duplicate  the same id is already present; keep what is there, skip the
  *               write (dedup), and report the existing record's status
  *  - conflict   a different or unparseable record occupies the path; surface it
@@ -49,7 +50,12 @@ export async function classifyAgainstExisting(
   if (existing.meta.id !== incoming.meta.id) {
     return { kind: "conflict", reason: `a different record (${existing.meta.id}) occupies this path` };
   }
-  // Same id means the same normalized text. The existing record wins, so the
-  // incoming one is a duplicate and its verification status (if any) is kept.
+  // Same id means the same normalized text. A copy git does not track is not in
+  // the vault (the engine lists records through git), so the path still counts
+  // as free: proposing the record again lands it instead of being refused as a
+  // duplicate of a file that never committed.
+  if (!(await isTracked(root, relPath))) return { kind: "absent" };
+  // The existing record wins, so the incoming one is a duplicate and its
+  // verification status (if any) is kept.
   return { kind: "duplicate", existingStatus: existing.meta.status };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { git, readVaultFile, revParse } from "./git.js";
+import { git, isTracked, readVaultFile, revParse } from "./git.js";
 import { runGate } from "./gate.js";
 import { classifyAgainstExisting } from "./merge.js";
 import { loadPolicyFromText } from "./policy.js";
@@ -89,6 +89,45 @@ test("classifyAgainstExisting: conflict on an unparseable file", async () => {
   await writeFile(abs, "not a record");
   const c = await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming);
   assert.equal(c.kind, "conflict");
+});
+
+test("classifyAgainstExisting: absent when an identical record is on disk but git does not track it", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Left behind by a failed landing.", source });
+  const abs = join(root, `facts/${incoming.meta.id}.md`);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(incoming)); // written, never staged or committed
+  assert.deepEqual(await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming), { kind: "absent" });
+});
+
+test("classifyAgainstExisting: still a conflict when an untracked file at the path is a different record", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Text A.", source });
+  const other = createRecord({ kind: "fact", text: "Text B entirely different.", source });
+  const abs = join(root, `facts/${incoming.meta.id}.md`);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(other)); // never staged or committed
+  const c = await classifyAgainstExisting(root, `facts/${incoming.meta.id}.md`, incoming);
+  assert.equal(c.kind, "conflict");
+});
+
+test("the gate lands a record over an untracked copy that a failed landing left behind", async () => {
+  const root = await setupRepo();
+  const incoming = createRecord({ kind: "fact", text: "Proposed again after a failed landing.", source });
+  const rel = `facts/${incoming.meta.id}.md`;
+  const abs = join(root, rel);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, serializeRecord(incoming)); // never committed
+  const d = await runGate(
+    root,
+    loadPolicyFromText(POLICY_AUTO_CLASS.replace("on_write: pull_request", "on_write: direct_commit")),
+    AGENT,
+    { record: incoming, targetPath: rel, declaredClass: "coding-convention" },
+    { scanner: clean },
+  );
+  assert.equal(d.decision, "landed", "a file that never committed must not block the record as a duplicate");
+  assert.equal(await isTracked(root, rel), true);
+  assert.equal(await revParse(root, "main"), await revParse(root, "origin/main"), "the record is pushed");
 });
 
 test("the gate dedups a re-proposal and never clobbers a verified record", async () => {

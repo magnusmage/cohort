@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import {
   type PrOpener,
   createBranch,
+  discardUnlanded,
   git,
+  isTracked,
   landWrite,
   listTracked,
   readVaultFile,
+  rebaseInProgress,
   revParse,
   sanitizeRefSegment,
   stageAndCommit,
@@ -108,4 +111,115 @@ test("sanitizeRefSegment cleans and rejects", () => {
   assert.equal(sanitizeRefSegment("a..b"), "a-b");
   assert.throws(() => sanitizeRefSegment("..."), /safe ref segment/);
   assert.throws(() => sanitizeRefSegment(""), /safe ref segment/);
+});
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("stageAndCommit commits only the given paths, and leaves what someone else staged", async () => {
+  const root = await setupRepo();
+  await writeFile(join(root, "facts", "agent.md"), "agent\n");
+  await writeFile(join(root, "facts", "human.md"), "human\n");
+  await git(["-C", root, "add", "facts/agent.md", "facts/human.md"]);
+  const sha = await stageAndCommit(root, "memory: add fact", ["facts/agent.md"]);
+  assert.equal(await git(["-C", root, "show", "--format=", "--name-only", sha]), "facts/agent.md");
+  assert.equal(await git(["-C", root, "status", "--porcelain"]), "A  facts/human.md");
+  await assert.rejects(() => git(["-C", root, "cat-file", "-e", `${sha}:facts/human.md`]));
+});
+
+test("discardUnlanded removes a record that never committed and keeps one that did", async () => {
+  const root = await setupRepo();
+  const rel = "facts/record.md";
+  const abs = join(root, rel);
+
+  await writeFile(abs, "written, never staged\n");
+  assert.equal(await discardUnlanded(root, rel), true);
+  assert.equal(await exists(abs), false);
+
+  await writeFile(abs, "staged, never committed\n");
+  await git(["-C", root, "add", "--", rel]);
+  assert.equal(await isTracked(root, rel), true);
+  assert.equal(await discardUnlanded(root, rel), true);
+  assert.equal(await exists(abs), false);
+  assert.equal(await isTracked(root, rel), false);
+
+  await writeFile(abs, "committed locally, never pushed\n");
+  await stageAndCommit(root, "memory: add fact", [rel]);
+  assert.equal(await discardUnlanded(root, rel), false);
+  assert.equal(await exists(abs), true);
+
+  // A path outside the vault is refused, and whatever sits there is left alone.
+  const outside = join(dirname(root), "outside.md");
+  await writeFile(outside, "keep\n");
+  assert.equal(await discardUnlanded(root, "../outside.md"), false);
+  assert.equal(await exists(outside), true);
+});
+
+/** Commit one change to facts/seed.md locally and push a conflicting one from a second clone. */
+async function diverge(root: string): Promise<void> {
+  const base = dirname(root);
+  const other = join(base, "other");
+  await git(["clone", join(base, "remote.git"), other]);
+  await git(["-C", other, "checkout", "-q", "-B", "main", "origin/main"]);
+  await git(["-C", other, "config", "user.name", "Test"]);
+  await git(["-C", other, "config", "user.email", "test@example.com"]);
+  await git(["-C", other, "config", "commit.gpgsign", "false"]);
+  await writeFile(join(root, "facts", "seed.md"), "# ours\n");
+  await git(["-C", root, "commit", "-qam", "ours"]);
+  await writeFile(join(other, "facts", "seed.md"), "# theirs\n");
+  await git(["-C", other, "commit", "-qam", "theirs"]);
+  await git(["-C", other, "push", "-q", "origin", "main"]);
+}
+
+test("a direct_commit into a diverged vault fails cleanly instead of leaving it mid-rebase", async () => {
+  const root = await setupRepo();
+  await diverge(root);
+
+  await writeFile(join(root, "facts", "new.md"), "new\n");
+  await assert.rejects(
+    () => landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] }),
+    /diverged from its remote with conflicting changes/,
+  );
+  assert.equal(await rebaseInProgress(root), false, "the vault must not be left inside a rebase");
+  await assert.rejects(() => git(["-C", root, "cat-file", "-e", "HEAD:facts/new.md"]), "nothing must be committed");
+  assert.match(await readVaultFile(root, "facts/new.md"), /new/, "the caller still owns the file it wrote");
+  // The conflicting local commit is intact, for a human to resolve.
+  assert.match(await git(["-C", root, "log", "-1", "--format=%s", "main"]), /ours/);
+});
+
+test("a rebase that was already stopped in the vault is left to whoever started it", async () => {
+  const root = await setupRepo();
+  await diverge(root);
+  // Someone ran the pull and walked away from the conflict.
+  await assert.rejects(() => git(["-C", root, "pull", "--rebase"]));
+  assert.equal(await rebaseInProgress(root), true);
+
+  await writeFile(join(root, "facts", "new.md"), "new\n");
+  await assert.rejects(() =>
+    landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/new.md"] }),
+  );
+  assert.equal(await rebaseInProgress(root), true, "a rebase the landing did not start is not aborted");
+});
+
+test("without a remote the commit still lands locally, and is kept for the next push", async () => {
+  const root = await setupRepo();
+  const remote = join(dirname(root), "remote.git");
+  const moved = `${remote}.moved`;
+  await rename(remote, moved);
+  try {
+    await writeFile(join(root, "facts", "offline.md"), "offline\n");
+    await assert.rejects(() =>
+      landWrite(root, { onWrite: "direct_commit", message: "memory: add fact", paths: ["facts/offline.md"] }),
+    );
+    assert.equal(await isTracked(root, "facts/offline.md"), true, "committed locally while offline");
+    assert.equal(await discardUnlanded(root, "facts/offline.md"), false, "a committed record is never discarded");
+  } finally {
+    await rename(moved, remote);
+  }
 });
